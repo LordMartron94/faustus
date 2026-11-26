@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import sys
 import threading
+from enum import IntEnum
 from pathlib import Path
 from typing import Protocol, cast, final
 
@@ -13,15 +14,21 @@ from typing import Protocol, cast, final
 CALL_LOCK = threading.Lock()
 
 
+class ProjectionVariant(IntEnum):
+    """Values of the native FaustusProjectionVariant enum."""
+
+    AVERAGE_CHANGE = 0
+
+
 @final
 class StockData(ctypes.Structure):
     # ctypes replaces these declarations with the descriptors in _fields_.
-    stock_history_start_offset: int = 0
-    stock_history_size: int = 0
+    history_start_offset: int = 0
+    history_size: int = 0
 
     _fields_ = [
-        ("stock_history_start_offset", ctypes.c_uint32),
-        ("stock_history_size", ctypes.c_uint32),
+        ("history_start_offset", ctypes.c_uint32),
+        ("history_size", ctypes.c_uint32),
     ]
 
 
@@ -59,6 +66,7 @@ class ForecastFunction(Protocol):
 
     def __call__(
         self,
+        variant: int,
         history: ctypes.Array[ctypes.c_uint32],
         stocks: ctypes.Array[StockData],
         stock_count: int,
@@ -73,9 +81,10 @@ def load_forecast(library: ctypes.CDLL) -> ForecastFunction:
     # below configure ctypes's actual conversions; the Protocol alone does not.
     forecast = cast(
         ForecastFunction,
-        cast(object, library.faustus_projection_stock_forecast_average_change),
+        cast(object, library.faustus_projection_stock_forecast),
     )
     forecast.argtypes = [
+        ctypes.c_int,
         ctypes.POINTER(ctypes.c_uint32),
         ctypes.POINTER(StockData),
         ctypes.c_uint16,

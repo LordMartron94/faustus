@@ -9,7 +9,7 @@ import sys
 import unittest
 from pathlib import Path
 
-from . import Faustus, FaustusError
+from . import Faustus, FaustusError, ProjectionVariant
 from .abi import library_name, workspace_root
 from .reference import forecast_average_change as numpy_forecast
 
@@ -92,7 +92,9 @@ def main() -> int:
             ]
 
             for label, histories, periods in examples:
-                native = client.forecast_average_change(histories, periods)
+                native = client.forecast(
+                    histories, periods, ProjectionVariant.AVERAGE_CHANGE
+                )
                 reference = numpy_forecast(histories, periods)
                 matches = native == reference
                 comparisons_match = comparisons_match and matches

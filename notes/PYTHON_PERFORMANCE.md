@@ -7,6 +7,11 @@ must specify workloads, hardware, numeric semantics, and input/output contracts.
 
 ## Current measurements
 
+These measurements predate the move into Blaze and its exact integer arithmetic.
+They are retained as evidence about the list-based Python binding, not as timing
+results for the current projection implementation. This refactor has not been
+benchmarked; its batching and allocation properties are established by the code.
+
 The exploratory Release benchmark used 1,000 stocks, 252 observations per stock,
 and 30 future observations. These are median times per complete batch:
 

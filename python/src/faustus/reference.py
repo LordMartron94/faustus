@@ -1,12 +1,12 @@
-"""Independent NumPy reference for the current average-change variant.
+"""Independent NumPy/Fraction reference for integer average-change projection.
 
 NumPy is a testbed dependency, not a dependency of the native Python binding.
 """
 
 from __future__ import annotations
 
-import math
 from collections.abc import Sequence
+from fractions import Fraction
 
 import numpy as np
 
@@ -17,7 +17,7 @@ def forecast_average_change(
     """Use explicit consecutive differences rather than C's endpoint shortcut.
 
     Inputs here are the already-valid integer histories used by the testbed.
-    Rounding follows C round(), rather than NumPy's ties-to-even round().
+    Fractions preserve exact halfway results, rounded away from zero.
     """
     result: list[list[int]] = []
     maximum = (1 << 32) - 1
@@ -30,15 +30,18 @@ def forecast_average_change(
             raise ValueError("reference histories must be nonempty")
 
         if samples.size == 1:
-            drift = 0.0
+            drift = Fraction(0)
         else:
-            drift = float(np.diff(samples).mean(dtype=np.float64))
+            total_change = np.sum(np.diff(samples), dtype=np.int64)
+            drift = Fraction(int(total_change), len(history) - 1)
 
         row: list[int] = []
 
         for step in range(1, periods + 1):
             projected = history[-1] + drift * step
-            rounded = math.floor(abs(projected) + 0.5)
+            numerator = abs(projected.numerator)
+            denominator = projected.denominator
+            rounded = (2 * numerator + denominator) // (2 * denominator)
 
             if projected < 0:
                 rounded = -rounded

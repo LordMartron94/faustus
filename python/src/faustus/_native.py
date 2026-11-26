@@ -13,6 +13,7 @@ from .abi import (
     CALL_LOCK,
     ForecastFunction,
     NexusError,
+    ProjectionVariant,
     StockData,
     library_name,
     load_forecast,
@@ -91,15 +92,21 @@ class Faustus:
             self._library, "nexus_program_errors_success"
         ).code
 
-    def forecast_average_change(
-        self, histories: object, periods: object
+    def forecast(
+        self,
+        histories: object,
+        periods: object,
+        variant: object = ProjectionVariant.AVERAGE_CHANGE,
     ) -> list[list[int]]:
-        """Return stock-major forecasts for nonnegative uint32 sample histories.
+        """Return stock-major forecasts using the selected ProjectionVariant.
 
         Each result row has `periods` elements. One observation gives a flat
         forecast. Empty individual histories reach C and raise FaustusError;
         malformed Python inputs raise TypeError or ValueError before calling C.
         """
+        if not isinstance(variant, ProjectionVariant):
+            raise TypeError("variant must be a ProjectionVariant")
+
         periods = _bounded_integer(periods, "periods", 1, UINT16_MAX)
 
         if not isinstance(histories, Sequence) or isinstance(histories, (str, bytes)):
@@ -141,7 +148,12 @@ class Faustus:
 
         with CALL_LOCK:
             result = self._forecast(
-                history_buffer, stocks_buffer, stock_count, periods, output_buffer
+                variant,
+                history_buffer,
+                stocks_buffer,
+                stock_count,
+                periods,
+                output_buffer,
             )
 
             if not result:
@@ -166,3 +178,9 @@ class Faustus:
             projections.append(cast(list[int], output_buffer[start : start + periods]))
 
         return projections
+
+    def forecast_average_change(
+        self, histories: object, periods: object
+    ) -> list[list[int]]:
+        """Forecast with ProjectionVariant.AVERAGE_CHANGE."""
+        return self.forecast(histories, periods, ProjectionVariant.AVERAGE_CHANGE)

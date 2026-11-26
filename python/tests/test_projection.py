@@ -10,7 +10,7 @@ from typing import ClassVar
 from unittest.mock import patch
 
 import numpy as np
-from faustus import Faustus, FaustusError
+from faustus import Faustus, FaustusError, ProjectionVariant
 from faustus.abi import CALL_LOCK, NexusError, StockData, load_forecast
 from faustus.reference import forecast_average_change as numpy_forecast
 
@@ -19,6 +19,22 @@ UINT32_MAX = (1 << 32) - 1
 
 class ProjectionTests(unittest.TestCase):
     client: ClassVar[Faustus] = Faustus()
+
+    def test_projection_variant_and_convenience_method(self):
+        histories = [[10, 20, 30], [100, 80]]
+        expected = [[40, 50, 60, 70], [60, 40, 20, 0]]
+
+        self.assertEqual(self.client.forecast(histories, 4), expected)
+        self.assertEqual(
+            self.client.forecast(histories, 4, ProjectionVariant.AVERAGE_CHANGE),
+            expected,
+        )
+        self.assertEqual(self.client.forecast_average_change(histories, 4), expected)
+
+    def test_invalid_projection_variants(self):
+        for variant in [0, 1, -1, True, None, "average_change"]:
+            with self.subTest(variant=variant), self.assertRaises(TypeError):
+                _ = self.client.forecast([[1]], 1, variant)
 
     def test_known_forecasts_and_numpy_reference(self):
         cases = [
@@ -71,7 +87,9 @@ class ProjectionTests(unittest.TestCase):
             periods = generator.randint(1, 40)
 
             with self.subTest(case=case):
-                native = self.client.forecast_average_change(histories, periods)
+                native = self.client.forecast(
+                    histories, periods, ProjectionVariant.AVERAGE_CHANGE
+                )
                 self.assertEqual(native, numpy_forecast(histories, periods))
 
     def test_maximum_horizon(self):
@@ -79,6 +97,14 @@ class ProjectionTests(unittest.TestCase):
 
         self.assertEqual(len(result[0]), (1 << 16) - 1)
         self.assertEqual(set(result[0]), {12})
+
+    def test_exact_halfway_rounding_after_fractional_drift(self):
+        histories = [[2221757685] + [0] * 17 + [1560365938]]
+
+        result = self.client.forecast(histories, 27)
+
+        self.assertEqual(result[0][-1], 568278318)
+        self.assertEqual(result, numpy_forecast(histories, 27))
 
     def test_inputs_are_not_modified(self):
         histories = [[10, 20, 30], [5]]
@@ -153,7 +179,7 @@ class ProjectionTests(unittest.TestCase):
             _ = self.client.forecast_average_change([[1], []], 1)
 
         self.assertEqual(str(first.exception), original)
-        self.assertIn("stock 0", original)
+        self.assertIn("series 0", original)
 
     def test_native_projection_error_codes_are_distinct(self):
         history = (ctypes.c_uint32 * 1)(7)
@@ -165,16 +191,19 @@ class ProjectionTests(unittest.TestCase):
         success_code = NexusError.in_dll(library, "nexus_program_errors_success").code
 
         cases = [
-            (0, 1, 1, "stock_count"),
-            (1, 0, 1, "required_projection"),
-            (1, 1, 0, "empty history"),
+            (ProjectionVariant.AVERAGE_CHANGE, 0, 1, 1, "stock_count"),
+            (ProjectionVariant.AVERAGE_CHANGE, 1, 0, 1, "required_projection"),
+            (ProjectionVariant.AVERAGE_CHANGE, 1, 1, 0, "empty history"),
+            (1, 1, 1, 1, "unsupported stock projection variant"),
         ]
 
-        for stock_count, periods, history_size, message in cases:
-            stocks[0].stock_history_size = history_size
+        for variant, stock_count, periods, history_size, message in cases:
+            stocks[0].history_size = history_size
 
             with CALL_LOCK:
-                result = forecast(history, stocks, stock_count, periods, output)
+                result = forecast(
+                    variant, history, stocks, stock_count, periods, output
+                )
                 error = result.contents
 
                 self.assertNotEqual(error.code, success_code)
@@ -183,7 +212,7 @@ class ProjectionTests(unittest.TestCase):
 
             self.assertEqual(output[0], 123456)
 
-        self.assertEqual(len(set(codes)), 3)
+        self.assertEqual(len(set(codes)), 4)
 
     def test_missing_library_has_actionable_error(self):
         with tempfile.TemporaryDirectory() as directory:

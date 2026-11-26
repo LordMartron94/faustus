@@ -6,7 +6,7 @@ Financial engine by Mr. Hoorn.
 
 - Nexus provides foundational types and infrastructure.
 - Echo provides logging.
-- Blaze provides numerical primitives.
+- Blaze provides numeric series types and batched projection algorithms.
 
 ## Layout
 
@@ -15,9 +15,27 @@ Financial engine by Mr. Hoorn.
 - `tests/` holds the C sources for one test executable with one `main`.
 - `python/` holds the ctypes binding and NumPy comparison testbed.
 
-The current operation forecasts stock values from average consecutive change.
-One observation gives a flat forecast. Values are rounded and saturated to the
-uint32 range; each output row contains the requested number of future samples.
+`faustus_projection_stock_forecast` accepts a `FaustusProjectionVariant` before
+the history, stock descriptors, counts, and output buffer. Currently
+`FPV_AVERAGE_CHANGE` forecasts stock values from average consecutive change.
+Faustus forwards the complete batch to Blaze once and translates input errors
+into its own facility while retaining their underlying cause.
+
+`FaustusStockData` names Blaze's `BProjectionSeries` layout, with the fields
+`history_start_offset` and `history_size`. The array index identifies the stock.
+Sharing this descriptor permits forwarding without copying or allocating.
+Blaze owns all batching, validation, arithmetic, rounding, and saturation.
+
+One observation gives a flat forecast. Integer projections preserve exact
+halfway rounding away from zero and saturate to the uint32 range; each output
+row contains the requested number of future samples. This fixes rounding cases
+where the former real64 calculation put a mathematical half just below the tie.
+
+The C API replaces `faustus_projection_stock_forecast_average_change`; callers
+must update the function, leading variant argument, and descriptor field names,
+then rebuild. The Python binding exposes `forecast(..., ProjectionVariant)`
+and retains `forecast_average_change` as a convenience method. The ownership
+decision is recorded in draft [ADR 0001](adr/0001-blaze-owned-batched-projection.md).
 
 ## Build
 

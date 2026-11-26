@@ -1,7 +1,7 @@
 # Faustus Python binding and testbed
 
 This package calls the C implementation of
-`faustus_projection_stock_forecast_average_change` through Python's standard
+`faustus_projection_stock_forecast` through Python's standard
 `ctypes` module. The Python API has no third-party runtime dependencies. NumPy
 is installed only for the comparison testbed.
 
@@ -64,7 +64,7 @@ uv run --project libs/faustus/python python
 ```
 
 ```python
-from faustus import Faustus, FaustusError
+from faustus import Faustus, FaustusError, ProjectionVariant
 
 engine = Faustus()
 
@@ -73,16 +73,21 @@ histories = [
     [100, 80],
 ]
 
-forecast = engine.forecast_average_change(histories, periods=4)
+forecast = engine.forecast(histories, periods=4, variant=ProjectionVariant.AVERAGE_CHANGE)
 print(forecast)
 # [[40, 50, 60, 70], [60, 40, 20, 0]]
 
 try:
-    engine.forecast_average_change([[]], periods=3)
+    engine.forecast([[]], periods=3)
 except FaustusError as error:
     print(error.code, error.native_file, error.native_line)
     print(error)
 ```
+
+`ProjectionVariant.AVERAGE_CHANGE` is the currently available variant and the
+default for `forecast`. `forecast_average_change(histories, periods)` remains a
+convenience method for that variant. Native algorithms and batching live in
+Blaze; Faustus forwards each complete batch once.
 
 `Faustus()` loads `build/Debug/lib/libfaustus.so` on Linux. To use another
 matching build, pass `Faustus(library_path="/path/to/libfaustus.so")` or set
@@ -95,12 +100,16 @@ native libraries or compile them during import.
 [`src/faustus/_native.py`](src/faustus/_native.py) validates and owns the buffers:
 
 1. `StockData` and `NexusError` reproduce the current C field order and types.
+   Stock descriptors use `history_start_offset` and `history_size`, matching
+   Blaze's shared `BProjectionSeries` layout. `ProjectionVariant` mirrors the
+   values of `FaustusProjectionVariant`.
    These are ABI declarations, so rebuild and update them when C layouts change.
-2. `ctypes.CDLL` loads Faustus. `argtypes` declares all five C arguments;
+2. `ctypes.CDLL` loads Faustus. `argtypes` declares all six C arguments,
+   beginning with the variant as a C enum;
    `restype` declares the returned `NexusError *` rather than ctypes's default
    integer return type.
-3. `forecast_average_change` validates integer ranges before ctypes can silently
-   narrow them. It flattens the Python histories and records each start offset
+3. `forecast` requires a `ProjectionVariant` and validates integer ranges before
+   ctypes can silently narrow them. It flattens the histories and records each start offset
    and length in a `StockData` array.
 4. It allocates a separate `stock_count * periods` output buffer and keeps all
    arrays alive through the native call. Histories and output never alias.
@@ -126,7 +135,9 @@ the native error path visible without sending unsafe pointers.
 Faustus defines its own `FAUS:PROJ` error facility. The native codes are
 `GLOBAL_FAUSTUS_ERROR_PROJECTION_EMPTY_HISTORY`,
 `GLOBAL_FAUSTUS_ERROR_PROJECTION_ZERO_STOCKS`, and
-`GLOBAL_FAUSTUS_ERROR_PROJECTION_ZERO_PERIODS`. `FaustusError.code` preserves the
+`GLOBAL_FAUSTUS_ERROR_PROJECTION_ZERO_PERIODS`,
+`GLOBAL_FAUSTUS_ERROR_PROJECTION_UNSUPPORTED_VARIANT`, and
+`GLOBAL_FAUSTUS_ERROR_PROJECTION_OUTPUT_TOO_LARGE`. `FaustusError.code` preserves the
 complete native code. The Python wrapper rejects zero stocks and zero periods
 before the call; direct C callers receive the corresponding Faustus errors.
 
@@ -145,15 +156,19 @@ drift = mean(x[t] - x[t - 1])
 forecast[k] = x[-1] + drift * k, for k = 1..periods
 ```
 
-The C implementation uses the equivalent endpoint shortcut
+Blaze uses the equivalent endpoint shortcut
 `(last - first) / (count - 1)`. A single observation gives zero drift. Results
-round halfway cases away from zero and saturate to the uint32 range. Output
+use exact integer quotient/remainder arithmetic, round halfway cases away from
+zero, and saturate to the uint32 range. Output
 row `i` starts at `i * periods`; history offsets do not determine output offsets.
 
 [`src/faustus/reference.py`](src/faustus/reference.py) uses NumPy's actual
-consecutive differences and arithmetic mean, providing an independent route to
-the drift. Signed int64 samples prevent unsigned subtraction from wrapping.
-Explicit rounding matches C's `round`, since NumPy's `round` uses ties-to-even.
+consecutive differences and their sum, providing an independent route to the
+drift. Signed int64 samples prevent unsigned subtraction from wrapping.
+`Fraction` divides that sum by the interval count and projects each future value
+exactly. This avoids a floating-point mean moving a true half below the rounding
+threshold. Explicit rational rounding uses ties away from zero, while NumPy's
+`round` uses ties to even.
 This is a NumPy implementation of the current formula, not a separate fitted
 forecasting model.
 

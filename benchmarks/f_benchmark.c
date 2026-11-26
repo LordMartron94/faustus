@@ -3,8 +3,8 @@
 #include "../faustus.h"
 #include "f_benchmark.h"
 
-NexusError *faustus_benchmark_projection_repeat(const uint32 *history, const FaustusStockData *stocks, uint16 stock_count, uint16 periods,
-                                                uint32 *output, uint32 repetitions) {
+NexusError *faustus_benchmark_projection_repeat(FaustusProjectionVariant variant, const uint32 *history, const FaustusStockData *stocks,
+                                                uint16 stock_count, uint16 periods, uint32 *output, uint32 repetitions) {
   NexusError *error;
   uint32      i;
 
@@ -13,7 +13,7 @@ NexusError *faustus_benchmark_projection_repeat(const uint32 *history, const Fau
   error = NEXUS_PROGRAM_ERROR_SUCCESS();
 
   for (i = 0; i < repetitions; i++) {
-    error = faustus_projection_stock_forecast_average_change(history, stocks, stock_count, periods, output);
+    error = faustus_projection_stock_forecast(variant, history, stocks, stock_count, periods, output);
 
     if (error->code != NEXUS_PROGRAM_ERROR_SUCCESS()->code) {
       return error;
@@ -23,8 +23,9 @@ NexusError *faustus_benchmark_projection_repeat(const uint32 *history, const Fau
   return error;
 }
 
-NexusError *faustus_benchmark_projection_noop(const uint32 *history, const FaustusStockData *stocks, uint16 stock_count, uint16 periods,
-                                              const uint32 *output) {
+NexusError *faustus_benchmark_projection_noop(FaustusProjectionVariant variant, const uint32 *history, const FaustusStockData *stocks,
+                                              uint16 stock_count, uint16 periods, const uint32 *output) {
+  (void)variant;
   (void)history;
   (void)stocks;
   (void)stock_count;
