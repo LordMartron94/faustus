@@ -7,8 +7,8 @@ is installed only for the comparison testbed.
 
 ## Run with uv
 
-From the MergeSource root, with `uv`, CMake, a C compiler, and the existing
-workspace dependencies available:
+When checked out at `libs/faustus` in a consuming CMake project, with `uv`,
+CMake, a C compiler, and the native dependencies available:
 
 ```sh
 uv run --project libs/faustus/python --group testbed faustus-testbed
@@ -39,21 +39,12 @@ cmake --build build/Debug --target faustus_tests
 ctest --test-dir build/Debug -R '^faustus_tests$' --output-on-failure
 ```
 
-## Run with Sublime Text
+## Native build location
 
-In the existing `MergeSource.sublime-project` at the workspace root, select
-**Tools → Build System → Faustus Python testbed**, then
-press **Ctrl+B**. **Ctrl+Shift+B** offers the Tests only and Release variants.
-The project uses the same uv command as the terminal; it works independently of
-the currently open file and does not need a separate `.sublime-build` installed
-in your user packages.
-
-`uv`, `cmake`, and the compiler must be on Sublime's PATH. If a GUI launch does
-not inherit your shell PATH, launch Sublime from your configured terminal or
-replace `uv` in the project build commands with its absolute executable path.
-The CLI and project command expansion are validated on Linux; the GUI itself
-has not been automated. Other native platforms may need workspace-specific
-library export or loader configuration.
+The development testbed discovers a consuming CMake project when this checkout
+is at `libs/faustus`. For applications using another layout, build Faustus and
+pass `Faustus(library_path=...)` or set `FAUSTUS_LIBRARY`. Editor build commands
+are configured by the consuming project, not by this library.
 
 ## Call the API
 
@@ -168,26 +159,17 @@ References: [ctypes](https://docs.python.org/3/library/ctypes.html),
 [NumPy diff](https://numpy.org/doc/stable/reference/generated/numpy.diff.html),
 [NumPy mean](https://numpy.org/doc/stable/reference/generated/numpy.mean.html),
 [uv dependency groups](https://docs.astral.sh/uv/concepts/projects/dependencies/),
-and [Sublime project build systems](https://www.sublimetext.com/docs/projects.html).
+and the consuming project's build instructions.
 
 ## Python diagnostics
 
-The binding, testbed, and tests are checked with the same installed Ruff and
-basedpyright versions and effective settings as the MergeSource Sublime project.
-See [DIAGNOSTICS.md](DIAGNOSTICS.md) for the exact commands and configuration.
-The workspace's `AGENTS.md` requires these checks after Python edits by default.
-
+Check the binding, testbed, tests, and consumers in their active Python
+environment. See [DIAGNOSTICS.md](DIAGNOSTICS.md) for the verification contract.
+Editor integration and project-specific check commands belong to consumers.
 
 ## Benchmarks
 
-From the MergeSource root:
-
-```sh
-uv run --project libs/faustus/python --group testbed \
-    python -m tools.benchmarks.run
-```
-
-The generalized harness measures native work, a matching-signature ABI baseline,
-the public Python API, and both prepared and end-to-end NumPy implementations.
-See the [benchmark guide](../../../tools/benchmarks/README.md) for workload
-configuration, result interpretation, and adapters for future APIs and algorithms.
+The native benchmark shim is enabled with `FAUSTUS_BUILD_BENCHMARKS=ON`.
+A consuming project's harness can measure native work, matching-signature ABI
+baseline calls, Python API calls, and NumPy reference implementations. See
+[performance guidance](../notes/PYTHON_PERFORMANCE.md) for measurement scope.

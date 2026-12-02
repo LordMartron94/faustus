@@ -84,5 +84,3 @@ complete Python API before optimizing the arithmetic further.
 
 - [NumPy CPU and SIMD optimizations](https://numpy.org/doc/stable/reference/simd/index.html)
 - [NumPy ctypes shared-memory interfaces](https://numpy.org/doc/stable/reference/routines.ctypeslib.html)
-- [MergeSource benchmark guide](../../../tools/benchmarks/README.md), when checked
-  out inside the MergeSource workspace.

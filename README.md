@@ -21,12 +21,12 @@ uint32 range; each output row contains the requested number of future samples.
 
 ## Build
 
-Faustus builds inside MergeSource, alongside its dependencies. From the workspace
-root:
+Register Nexus, Echo, and Blaze in a consuming CMake project, then add Faustus
+with `add_subdirectory`. From that project root:
 
 ```sh
-make configure
-make
+cmake -S . -B build/Debug -DCMAKE_BUILD_TYPE=Debug
+cmake --build build/Debug --target faustus --parallel 2
 ```
 
 Consumers include `<faustus.h>` and link `Faustus::Faustus`. The target propagates
@@ -38,15 +38,14 @@ Faustus builds as a shared library. Builds with `BUILD_TESTING=ON` also register
 
 ## Python testbed
 
-From the MergeSource root:
+When checked out at `libs/faustus` in a consuming CMake project:
 
 ```sh
 uv run --project libs/faustus/python --group testbed faustus-testbed
 ```
 
 This builds the C library, compares the Python API with a NumPy reference, and
-runs the tests. In the workspace's `MergeSource.sublime-project`, select the
-Faustus Python testbed build system. See the
+runs the tests. See the
 [binding walkthrough](python/README.md) for the ABI declarations, buffer
 ownership, error translation, and additional commands.
 
@@ -57,5 +56,5 @@ measurements, proposed shared-buffer API, and scoped performance requirements.
 
 Work on `development`; `master` remains the repository's default branch.
 
-Follow the workspace's [conventions](../../infra/standards/CONVENTIONS.md) and
-[style guide](../../infra/standards/STYLE_GUIDE.md).
+Keep library interfaces and documentation independent of consuming projects.
+Project-specific tooling, build policies, and editor setup belong to consumers.

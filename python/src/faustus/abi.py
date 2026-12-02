@@ -93,7 +93,7 @@ def workspace_root() -> Path:
             return parent
 
     raise FileNotFoundError(
-        "MergeSource workspace not found; supply library_path or FAUSTUS_LIBRARY"
+        "Native build host not found; supply library_path or FAUSTUS_LIBRARY"
     )
 
 
