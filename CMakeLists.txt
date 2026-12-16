@@ -1,3 +1,8 @@
+set(faustus_project_options)
+if(TARGET MergeSource::Options)
+    set(faustus_project_options MergeSource::Options)
+endif()
+
 include("${PROJECT_SOURCE_DIR}/libs/janus/cmake/JanusPactum.cmake")
 janus_pactum_generate(faustus_bindings
     INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/faustus.pactum"
@@ -26,13 +31,13 @@ target_include_directories(faustus PUBLIC
     "${faustus_bindings_OUTPUT_DIRECTORY}"
     "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(faustus
-    PRIVATE MergeSource::Options
+    PRIVATE ${faustus_project_options}
     PUBLIC Nexus::Nexus Echo::Echo Blaze::Blaze)
 
 file(GLOB faustus_test_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.c")
 if(BUILD_TESTING AND faustus_test_sources)
     add_executable(faustus_tests ${faustus_test_sources})
-    target_link_libraries(faustus_tests PRIVATE MergeSource::Options Faustus::Faustus)
+    target_link_libraries(faustus_tests PRIVATE ${faustus_project_options} Faustus::Faustus)
     add_test(NAME faustus_tests COMMAND faustus_tests)
 endif()
 
