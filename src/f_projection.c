@@ -1,7 +1,7 @@
 #include <nexus.h>
 #include <blaze.h>
 
-#include "../faustus.h"
+#include <faustus.h>
 
 NexusError *faustus_projection_stock_forecast(FaustusProjectionVariant variant, const uint32 *stock_history, const FaustusStockData *stocks,
                                               uint16 stock_count, uint16 required_projection, uint32 *out_stock_projection) {

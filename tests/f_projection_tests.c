@@ -1,7 +1,7 @@
 #include <nexus.h>
 #include <blaze.h>
 
-#include "../faustus.h"
+#include <faustus.h>
 
 #define FAUSTUS_CHECK(condition) NEXUS_PROGRAM_ASSERT_ALWAYS((condition), "%s", #condition)
 

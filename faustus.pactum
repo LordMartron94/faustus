@@ -1,0 +1,30 @@
+module faustus
+
+import nexus { uint16, uint32, NexusError }
+export import blaze { BProjectionSeries as FaustusStockData }
+
+export type primitive FaustusProjectionVariant {
+    size: 32
+    representation: unsigned_integer
+    alignment: automatic
+}
+
+export fn faustus_projection_stock_forecast(
+    variant: FaustusProjectionVariant,
+    stock_history *uint32,
+    stocks *FaustusStockData @length(stock_count),
+    stock_count: uint16,
+    required_projection: uint16,
+    out_stock_projection *mut uint32 @length(stock_count * required_projection)
+) -> borrowed *mut NexusError from static
+    """
+    Forecasts stock_count series into consecutive rows of required_projection values.
+    Variant 0 uses average consecutive change. One observation gives a flat forecast.
+    Rounds integer ties away from zero and saturates to the uint32 range.
+    Each stock's history_start_offset/history_size range must fit stock_history and
+    have at least one observation. Input and output buffers must not overlap.
+    Returns a borrowed NexusError; compare its code to the Nexus success sentinel.
+    Failure leaves output
+    unchanged. Copy failure diagnostics before another call can reuse the error pool.
+    Valid calls with disjoint outputs are independent; serialize calls that can fail.
+    """
