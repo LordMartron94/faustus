@@ -5,12 +5,6 @@ Faustus is a financial forecasting library. Its handwritten C interface is
 The runtime dependencies are Nexus, Echo, and Blaze. No binding generator,
 Python development headers, or NumPy dependency is required.
 
-Consumers provide the `Nexus::Nexus`, `Echo::Echo`, and `Blaze::Blaze` CMake targets,
-add this directory with `add_subdirectory`, and link `Faustus::Faustus`.
-Build the `faustus` target for the shared library or `faustus_tests` for the native
-tests. With `BUILD_TESTING` enabled and Python 3.12+ available, CTest also registers
-`faustus_python_bindings`.
-
 `FaustusStockData` aliases Blaze's `BProjectionSeries`. Its two uint32 fields,
 `history_start_offset` and `history_size`, select each stock's chronological
 observations in a flat history buffer. The forecast writes one consecutive row
@@ -22,9 +16,50 @@ observation produces a flat forecast. Faustus translates errors and retains
 their causes. Native callers must supply valid ranges and non-overlapping
 input/output buffers; Python checks these conditions before calling C.
 
+## Dependencies and build
+
+On Debian 12, run `sudo apt install build-essential cmake git libssl-dev`.
+Other Linux systems need C and C++ compilers, CMake 3.20+, Git and OpenSSL 3
+development files. Nexus fetches stb, xxHash, BLAKE3 and Argon2 during
+configuration.
+
+Start in a new directory containing this checkout named `faustus`.
+Clone the dependencies beside it.
+
+```sh
+git clone --branch public https://github.com/LordMartron94/MergeSource-Nexus.git nexus
+git clone --branch public https://github.com/LordMartron94/MergeSource-Echo.git echo
+git clone --branch public https://github.com/LordMartron94/MergeSource-Blaze.git blaze
+```
+
+Save this as `CMakeLists.txt` in the same parent directory.
+
+```cmake
+cmake_minimum_required(VERSION 3.20)
+project(BuildFaustus LANGUAGES C)
+include(CTest)
+add_subdirectory(nexus)
+add_subdirectory(echo)
+add_subdirectory(blaze)
+add_subdirectory(faustus)
+```
+
+Build from that parent directory.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel 2 --target faustus
+```
+
+Consumers provide the `Nexus::Nexus`, `Echo::Echo`, and `Blaze::Blaze` CMake targets,
+add this directory with `add_subdirectory`, and link `Faustus::Faustus`.
+Build the `faustus` target for the shared library or `faustus_tests` for the native
+tests. With `BUILD_TESTING` enabled and Python 3.12+ available, CTest also registers
+`faustus_python_bindings`.
+
 ## Python
 
-Install the package with `python3 -m pip install ./python`, then provide the
+From the Faustus source directory, install the package with `python3 -m pip install ./python`, then provide the
 shared library path explicitly or through `FAUSTUS_LIBRARY`. The operating
 system must also be able to load its native dependencies.
 

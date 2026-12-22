@@ -1,7 +1,7 @@
 # Faustus Python bindings
 
 This Python 3.12+ package uses standard-library ctypes. Install it with
-`python3 -m pip install .`. Build the native `faustus` CMake target separately,
+`python3 -m pip install .`. Follow the [native build instructions](../README.md#dependencies-and-build),
 and pass its shared library path to `Library` or set `FAUSTUS_LIBRARY`.
 The platform loader must be able to resolve Nexus, Echo, and Blaze as well.
 
