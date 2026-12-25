@@ -1,18 +1,10 @@
 [project]
 name = "faustus-python"
-version = "0.0.1"
-description = "A small ctypes binding for the Faustus financial engine"
+version = "0.1.0"
+description = "Handwritten buffer-oriented ctypes bindings for Faustus"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 dependencies = []
-
-[project.scripts]
-faustus-testbed = "faustus.testbed:main"
-
-[dependency-groups]
-testbed = [
-    "numpy>=2.2,<3",
-]
 
 [build-system]
 requires = ["setuptools>=68"]

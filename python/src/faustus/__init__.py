@@ -1,8 +1,10 @@
-"""Python access to Faustus's native average-change stock forecast."""
+"""Handwritten bindings with borrowed buffers and owned error snapshots."""
 
-from ._native import Faustus, FaustusError
+from ._binding import FPV_AVERAGE_CHANGE, FaustusStockData, Library, NativeError
 
 __all__ = [
-    "Faustus",
-    "FaustusError",
+    "FPV_AVERAGE_CHANGE",
+    "FaustusStockData",
+    "Library",
+    "NativeError",
 ]
