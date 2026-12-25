@@ -1,12 +1,12 @@
 {
   "depends": {"command": ["python3", "-B", "../../../scripts/run_tests.py", "--depends", "faustus"]},
   "operations": {
-    "build": {"command": ["make", "-C", "../../..", "build"], "outputs": ["../../../build/Debug/lib"]},
-    "test": {"command": ["python3", "-B", "../../../scripts/run_tests.py", "--component", "faustus", "--all"]},
-    "test-affected": {"tests": {"list": ["python3", "-B", "../../../scripts/run_tests.py", "--component", "faustus", "--list"],
-                                "run": ["python3", "-B", "../../../scripts/run_tests.py", "--component", "faustus", "run"]}},
-    "check": {"command": ["make", "-C", "../../..", "check", "CHECK_REPOSITORIES=faustus"]},
-    "test-sanitize": {"tests": {"list": ["python3", "-B", "../../../scripts/run_tests.py", "--component", "faustus", "--sanitize", "--list"],
-                                "run": ["python3", "-B", "../../../scripts/run_tests.py", "--component", "faustus", "--sanitize", "run"]}}
+    "build": {"command": ["make", "-C", "../../..", "build", "JOBS=4"], "outputs": ["../../../build/Debug/lib"]},
+    "test": {"command": ["python3", "-B", "../../../scripts/run_tests.py", "--component", "faustus", "--all", "--jobs", "4"]},
+    "test-affected": {"tests": {"list": ["python3", "-B", "../../../scripts/run_tests.py", "--component", "faustus", "--jobs", "4", "--list"],
+                                "run": ["python3", "-B", "../../../scripts/run_tests.py", "--component", "faustus", "--jobs", "4", "run"]}},
+    "check": {"command": ["make", "-C", "../../..", "check", "JOBS=4", "CHECK_REPOSITORIES=faustus"]},
+    "test-sanitize": {"tests": {"list": ["python3", "-B", "../../../scripts/run_tests.py", "--component", "faustus", "--sanitize", "--jobs", "4", "--list"],
+                                "run": ["python3", "-B", "../../../scripts/run_tests.py", "--component", "faustus", "--sanitize", "--jobs", "4", "run"]}}
   }
 }
