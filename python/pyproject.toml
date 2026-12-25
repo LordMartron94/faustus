@@ -1,0 +1,25 @@
+[project]
+name = "faustus-python"
+version = "0.0.1"
+description = "A small ctypes binding for the Faustus financial engine"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+faustus-testbed = "faustus.testbed:main"
+
+[dependency-groups]
+testbed = [
+    "numpy>=2.2,<3",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+faustus = ["py.typed"]
