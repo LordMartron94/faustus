@@ -4,6 +4,12 @@
 #include <blaze.h>
 
 /*
+Summary: Faustus: the rules of personal finance, and stock forecasts.
+Layer: finance, above Nexus and Blaze.
+See: docs/finance.md
+*/
+
+/*
 Summary: stock forecast variants supported by Faustus.
 Values: FPV_AVERAGE_CHANGE uses mean consecutive change; FPV_COUNT is a sentinel.
 */
@@ -71,3 +77,1052 @@ Ownership:
 */
 extern NexusError *faustus_projection_stock_forecast(FaustusProjectionVariant variant, const uint32 *stock_history, const FaustusStockData *stocks,
                                                      uint16 stock_count, uint16 required_projection, uint32 *out_stock_projection);
+
+/* ============================================================================ */
+/* ---------------------------------------------------------------------------- */
+/* FINANCE RULES                                                                */
+/* ---------------------------------------------------------------------------- */
+/* ============================================================================ */
+
+/*
+How a caller uses what follows: docs/finance.md.
+
+Faustus keeps no records. A caller passes its own facts as the structs below and
+owns every output. No pointer is retained after a call returns, except by the
+two accumulators, which copy what they need into the caller's arena. Every
+function may be called concurrently on distinct data.
+*/
+
+/*
+Summary: why a finance function refused; FF_NONE when it did not.
+Description:
+  An anticipated failure, for the caller to translate or show:
+  faustus_fault_describe gives the sentence. A function that fails leaves its
+  outputs unchanged unless it says otherwise.
+*/
+typedef enum FaustusFault {
+  FF_NONE = 0,
+
+  FF_LINES_TOO_FEW,             /* fewer than two lines */
+  FF_UNBALANCED,                /* the lines of a currency do not add up to zero */
+  FF_AMOUNT_ZERO,               /* a line with neither an amount nor a quantity */
+  FF_CURRENCY_UNKNOWN,          /* not a currency Faustus knows */
+  FF_ACCOUNT_UNKNOWN,           /* no such account, or of another kind than the line says */
+  FF_ACCOUNT_CLOSED,            /* a new entry on a closed account or virtual account */
+  FF_OWNER_MIXED,               /* an account or virtual account of another owner */
+  FF_VIRTUAL_ACCOUNT_MISSING,   /* a line on a counted account without one */
+  FF_VIRTUAL_ACCOUNT_MISPLACED, /* one on any other line */
+  FF_VIRTUAL_ACCOUNT_UNKNOWN,
+  FF_CATEGORY_UNKNOWN,
+  FF_CATEGORY_MISPLACED, /* a category on a line that is not FAK_OUTSIDE */
+  FF_QUANTITY_MISPLACED, /* a quantity on a line that is not FAK_HOLDING */
+  FF_DAY_MISSING,        /* a transaction without its day */
+  FF_DAY_MISPLACED,      /* a moved day on a line that is not FAK_MONEY */
+  FF_DAY_FUTURE,         /* the ledger holds only what has happened */
+  FF_VOID_FINAL,         /* a void transaction does not change */
+  FF_CHECKED,            /* a checked transaction changes only by correction */
+  FF_NO_MONEY_ACCOUNT,   /* a move with no money account to stand on */
+  FF_RULE_REFERENCE,     /* a rule names something that does not exist */
+  FF_PERCENTAGE_OVER,    /* a layer's percentages exceed 100 */
+  FF_TARGET_MISSING,     /* a bucket that fills to a target its account lacks */
+  FF_RHYTHM_INVALID,
+  FF_OVERFLOW, /* a figure does not fit 64 bits */
+  FF_CAPACITY, /* the output array is too small; the count says what it needs */
+
+  FF_COUNT
+} FaustusFault;
+
+/*
+Summary: faustus_fault_describe gives a fault as one sentence for the owner.
+Returns: a static string; "" for FF_NONE.
+Errors: a value that is not a fault panics.
+*/
+extern const char *faustus_fault_describe(FaustusFault fault);
+
+/* ---------------------------------------------------------------------------- */
+/* DAYS, MONEY AND CURRENCIES                                                   */
+/* ---------------------------------------------------------------------------- */
+
+/*
+Summary: a calendar day, as the number nexus_time_date_to_days gives: days from
+  1970-01-01, negative before it.
+Description: Nexus reads, writes and does the arithmetic of dates.
+*/
+typedef int64 FaustusDay;
+
+/* No day: not yet, or no end. No date has this number. */
+#define FAUSTUS_DAY_NONE ((FaustusDay)INT64_MIN_VAL)
+
+/* Summary: an amount as a whole number of its currency's smallest unit. */
+typedef int64 FaustusAmount;
+
+/* Summary: an ISO 4217 currency; 0 is none. Made by faustus_money_currency_parse. */
+typedef uint32 FaustusCurrency;
+
+#define FAUSTUS_CURRENCY_NONE ((FaustusCurrency)0u)
+
+/* A currency code is three capital letters and its NUL. */
+#define FAUSTUS_CURRENCY_CODE_CAPACITY 4u
+
+/*
+Summary: faustus_money_currency_parse reads a code such as "EUR".
+Returns: FALSE for a code Faustus has no smallest unit for.
+*/
+extern boolean faustus_money_currency_parse(const char *code, FaustusCurrency *out_currency);
+
+/* Summary: faustus_money_currency_write gives a currency's code back. */
+extern void faustus_money_currency_write(FaustusCurrency currency, char out_code[FAUSTUS_CURRENCY_CODE_CAPACITY]);
+
+/*
+Summary: faustus_money_currency_digits gives how many decimals its amounts have:
+  2 for EUR, 0 for JPY. It is the scale for reading and writing decimal text.
+*/
+extern uint32 faustus_money_currency_digits(FaustusCurrency currency);
+
+/* The decimals of a rate and of a holding's quantity. */
+#define FAUSTUS_RATE_SCALE     8u
+#define FAUSTUS_QUANTITY_SCALE 8u
+
+/*
+Summary: a rate the owner typed.
+Fields:
+  value  how much of `to` one whole unit of `from` is, with FAUSTUS_RATE_SCALE
+    decimals: 92000000 says 1 from is 0.92 to
+*/
+typedef struct FaustusRate {
+  int64           value;
+  FaustusCurrency from;
+  FaustusCurrency to;
+} FaustusRate;
+
+/*
+Summary: faustus_money_convert gives an amount of rate->from in rate->to,
+  rounded half away from zero.
+Returns: FF_NONE or FF_OVERFLOW.
+*/
+extern FaustusFault faustus_money_convert(FaustusAmount amount, const FaustusRate *rate, FaustusAmount *out_amount);
+
+/* Summary: one claim on an amount being split: its weight, and the ID that breaks ties. */
+typedef struct FaustusPart {
+  NexusUUID id;
+  uint64    weight;
+} FaustusPart;
+
+/*
+Summary: faustus_money_apportion splits an amount in proportion to weights, to
+  the last smallest unit.
+Description:
+  Every part gets its share rounded toward zero; the units left over go one each
+  to the largest fractions, ties to the smallest ID. The shares add up to
+  amount exactly and do not depend on the order of the parts. This is the one
+  rounding of a split in Faustus.
+Params:
+  out_shares  out; part_count amounts, in the order of parts
+Errors:
+  No parts, or weights that are all zero, is a programmer error (asserts).
+  Returns FF_NONE or FF_OVERFLOW.
+*/
+extern FaustusFault faustus_money_apportion(FaustusAmount amount, const FaustusPart *parts, uint32 part_count, FaustusAmount *out_shares);
+
+/* Summary: one amount on one day; below zero goes out. */
+typedef struct FaustusSingle {
+  FaustusDay    day;
+  FaustusAmount amount;
+} FaustusSingle;
+
+/* ---------------------------------------------------------------------------- */
+/* THE CHART                                                                     */
+/* ---------------------------------------------------------------------------- */
+
+/*
+Summary: what a line is on.
+Description:
+  The first three are accounts the caller has, named by their ID. The others are
+  the ledger's own and have none.
+*/
+typedef enum FaustusAccountKind {
+  FAK_MONEY,     /* where money is: bank, cash, card, pay-later */
+  FAK_HOLDING,   /* a share, fund, coin or listed thing */
+  FAK_DEBT,      /* owed by the owner (below zero) or to the owner */
+  FAK_OUTSIDE,   /* the world: spending and income */
+  FAK_OPENING,   /* what was there before the books began */
+  FAK_EXCHANGE,  /* the other side of a currency exchange */
+  FAK_WRITE_OFF, /* a debt that will not be repaid */
+
+  FAK_COUNT
+} FaustusAccountKind;
+
+/*
+Summary: one money account, holding or debt.
+Fields:
+  counted  money of it is divided among virtual accounts; FAK_MONEY only
+*/
+typedef struct FaustusAccount {
+  NexusUUID          id;
+  NexusUUID          owner;
+  FaustusAccountKind kind;
+  boolean            counted;
+  boolean            closed;
+} FaustusAccount;
+
+/* Summary: what money is for. */
+typedef struct FaustusVirtualAccount {
+  NexusUUID id;
+  NexusUUID owner;
+  boolean   closed;
+} FaustusVirtualAccount;
+
+/* Summary: what money was spent on, or came from. */
+typedef struct FaustusCategory {
+  NexusUUID id;
+  boolean   income; /* money in under it is income */
+} FaustusCategory;
+
+/*
+Summary: the facts a transaction is checked against.
+Ownership: the caller's arrays, read during the call. Each may be NULL when its count is 0.
+*/
+typedef struct FaustusChart {
+  const FaustusAccount        *accounts;
+  const FaustusVirtualAccount *virtual_accounts;
+  const FaustusCategory       *categories;
+  uint32                       account_count;
+  uint32                       virtual_account_count;
+  uint32                       category_count;
+} FaustusChart;
+
+/* ---------------------------------------------------------------------------- */
+/* LEDGER                                                                        */
+/* ---------------------------------------------------------------------------- */
+
+/* A line's flags. */
+#define FAUSTUS_LINE_CHECKED   ((uint32)1u) /* covered by a balance check that matched */
+#define FAUSTUS_LINE_ESTIMATED ((uint32)2u) /* a foreign purchase's amount before it is debited */
+
+/*
+Summary: one part of a transaction: an amount on an account.
+Fields:
+  account          FAK_MONEY, FAK_HOLDING, FAK_DEBT: its ID; else nil
+  virtual_account  required on a counted money account, nil on every other line
+  category         FAK_OUTSIDE only; nil for none
+  amount           above zero when the account gets more
+  quantity         FAK_HOLDING only: units bought (above zero) or sold, with
+                   FAUSTUS_QUANTITY_SCALE decimals
+  moved            FAK_MONEY: the day the account itself changed, such as the
+                   debit of a purchase; FAUSTUS_DAY_NONE while it has not. Every
+                   other line: FAUSTUS_DAY_NONE, and it counts from the
+                   transaction's day
+*/
+typedef struct FaustusLine {
+  NexusUUID account;
+  NexusUUID virtual_account;
+  NexusUUID category;
+
+  FaustusAmount      amount;
+  int64              quantity;
+  FaustusDay         moved;
+  FaustusCurrency    currency;
+  FaustusAccountKind account_kind;
+  uint32             flags;
+} FaustusLine;
+
+/* A transaction's flags. */
+#define FAUSTUS_TRANSACTION_VOID       ((uint32)1u)  /* recorded by mistake; kept, counts for nothing */
+#define FAUSTUS_TRANSACTION_UNEXPECTED ((uint32)2u)  /* a purchase the owner marked unexpected */
+#define FAUSTUS_TRANSACTION_DUPLICATE  ((uint32)4u)  /* saved although it looked like another */
+#define FAUSTUS_TRANSACTION_LATE       ((uint32)8u)  /* dated before a balance check it arrived after */
+#define FAUSTUS_TRANSACTION_DIVIDE     ((uint32)16u) /* its money on Unassigned enters the waterfall */
+#define FAUSTUS_TRANSACTION_DIVISION   ((uint32)32u) /* a move the waterfall made */
+#define FAUSTUS_TRANSACTION_RETURN     ((uint32)64u) /* a move of unspent money back to be divided */
+
+/*
+Summary: one event in the ledger.
+Fields:
+  party     the other side; may be nil
+  via       the money account a purchase went through without changing its
+            balance, such as PayPal; else nil
+  refunds   the purchase this one refunds; else nil
+  corrects  the void transaction this one replaces; else nil
+  day       the day it happened: the bought date of a purchase
+  period    the first day of the budget period it counts in, when that is not the
+            period of its day; else FAUSTUS_DAY_NONE
+Ownership: lines is the caller's, read during a call.
+*/
+typedef struct FaustusTransaction {
+  NexusUUID id;
+  NexusUUID owner;
+  NexusUUID party;
+  NexusUUID via;
+  NexusUUID refunds;
+  NexusUUID corrects;
+
+  const FaustusLine *lines;
+  uint32             line_count;
+  uint32             flags;
+
+  FaustusDay day;
+  FaustusDay period;
+} FaustusTransaction;
+
+/* Summary: what a transaction is, read from its lines. */
+typedef enum FaustusTransactionKind {
+  FTK_EXPENSE,  /* money or debt to the outside world */
+  FTK_INCOME,   /* money in under an income category */
+  FTK_TRANSFER, /* between own money accounts */
+  FTK_MOVE,     /* only the virtual account changes */
+  FTK_EXCHANGE,
+  FTK_OPENING,
+  FTK_OTHER, /* investing, borrowing, repaying, writing off, a refund */
+
+  FTK_COUNT
+} FaustusTransactionKind;
+
+extern FaustusTransactionKind faustus_ledger_transaction_kind(const FaustusChart *chart, const FaustusTransaction *transaction);
+
+/*
+Summary: faustus_ledger_unassigned_id gives the ID of the built-in virtual
+  account for money nothing has claimed. The caller puts it in its chart.
+*/
+extern NexusUUID faustus_ledger_unassigned_id(void);
+
+/*
+Summary: faustus_ledger_transaction_check says whether a transaction, as it
+  stands, keeps the ledger's rules.
+Description:
+  The rules: at least two lines; the lines of each currency add up to zero; every
+  account, virtual account and category exists and is the transaction's owner's;
+  every line on a counted money account names exactly one virtual account and no
+  other line does; category, quantity and moved day only where FaustusLine
+  allows them. Because of these, the virtual accounts always add up to the money
+  in counted accounts, plus what is in transit, minus what is still to leave.
+    A closed account is not a fault here: history stays on it. A void
+  transaction is checked like any other. Use it on stored books.
+Params:
+  out_line  out, may be NULL; on a fault, the line at fault, or line_count when
+    it is the transaction as a whole
+Returns: FF_NONE, or the first rule broken.
+*/
+extern FaustusFault faustus_ledger_transaction_check(const FaustusChart *chart, const FaustusTransaction *transaction, uint32 *out_line);
+
+/*
+Summary: faustus_ledger_change_check says whether the ledger may be written so:
+  the gate of every write.
+Description:
+  Everything faustus_ledger_transaction_check says about `after`, and: nothing
+  dated or moved after today; no new line on a closed account or virtual
+  account; a void transaction does not change; a transaction with a checked line
+  may only be voided, have lines marked checked, or have the moved day of an
+  unchecked line set. A transaction is never deleted, so there is no such change.
+Params:
+  before    the transaction as stored; NULL for a new one
+  after     as it would be stored
+  out_line  as for faustus_ledger_transaction_check, of `after`
+*/
+extern FaustusFault faustus_ledger_change_check(const FaustusChart *chart, const FaustusTransaction *before, const FaustusTransaction *after,
+                                                FaustusDay today, uint32 *out_line);
+
+/*
+Summary: faustus_ledger_check_mark marks the lines a matching balance check
+  covers: those of the account and currency that moved on or before `through`.
+Returns: how many it newly marked.
+*/
+extern uint32 faustus_ledger_check_mark(FaustusLine *lines, uint32 line_count, NexusUUID account, FaustusCurrency currency, FaustusDay through);
+
+/*
+Summary: faustus_ledger_entry_late says whether a new transaction moved money of
+  the account on or before the day of that account's last check.
+*/
+extern boolean faustus_ledger_entry_late(const FaustusTransaction *transaction, NexusUUID account, FaustusDay last_checked);
+
+/* How far apart two likely duplicates may be. */
+#define FAUSTUS_DUPLICATE_DAYS 3
+
+/*
+Summary: faustus_ledger_duplicate_check says whether two transactions look like
+  one entered twice: a money line with the same account, currency and amount, at
+  most FAUSTUS_DUPLICATE_DAYS apart, neither void.
+*/
+extern boolean faustus_ledger_duplicate_check(const FaustusTransaction *first, const FaustusTransaction *second);
+
+/*
+Summary: faustus_ledger_estimate_correct gives an estimated amount its real one.
+Description:
+  Sets lines[line_index] to amount and rescales the lines on the other side in
+  proportion (faustus_money_apportion, ties by category), so the transaction
+  still adds up, and clears FAUSTUS_LINE_ESTIMATED.
+Params: lines  in and out; changed in place only on success
+Errors: an index out of range is a programmer error (asserts).
+*/
+extern FaustusFault faustus_ledger_estimate_correct(FaustusLine *lines, uint32 line_count, uint32 line_index, FaustusAmount amount);
+
+/*
+Summary: faustus_ledger_refund_lines gives the lines that return `amount` of a
+  purchase to the categories and virtual accounts it was spent from, in
+  proportion, into one money account.
+Params:
+  purchase    the purchase refunded
+  account     the money account the money comes back to
+  out_lines   out; up to capacity lines
+  out_count   out; how many there are, or are needed
+Returns: FF_NONE, FF_CAPACITY or FF_OVERFLOW.
+*/
+extern FaustusFault faustus_ledger_refund_lines(const FaustusTransaction *purchase, const FaustusAccount *account, FaustusAmount amount,
+                                                FaustusDay moved, FaustusLine *out_lines, uint32 capacity, uint32 *out_count);
+
+/* ---------------------------------------------------------------------------- */
+/* BALANCES                                                                      */
+/* ---------------------------------------------------------------------------- */
+
+/*
+Summary: balances of one owner's or all owners' transactions, as of one day.
+Ownership: lives in the arena it was made in, and goes with it.
+Thread-safety: one instance is used by one thread at a time.
+*/
+typedef struct FaustusBalances FaustusBalances;
+
+/*
+Summary: faustus_balances_create starts empty balances as of a day.
+Description:
+  A money line counts in its account's balance when it moved on or before as_of;
+  until then it is pending. Every line of a transaction dated on or before as_of
+  counts for its virtual account at once. A void transaction counts for nothing.
+*/
+extern FaustusBalances *faustus_balances_create(NexusDataArena *arena, FaustusDay as_of);
+
+/*
+Summary: faustus_balances_add counts a transaction; faustus_balances_remove takes
+  the same one out again.
+Returns: FF_NONE, or FF_OVERFLOW with the balances unchanged.
+Errors: removing what was not added is a programmer error that is not detected.
+*/
+extern FaustusFault faustus_balances_add(FaustusBalances *balances, const FaustusTransaction *transaction);
+extern FaustusFault faustus_balances_remove(FaustusBalances *balances, const FaustusTransaction *transaction);
+
+/* Summary: what an account holds; for a counted one, what the bank would say. */
+extern FaustusAmount faustus_balances_account(const FaustusBalances *balances, NexusUUID account, FaustusCurrency currency);
+
+/* Summary: what a virtual account has to spend. */
+extern FaustusAmount faustus_balances_virtual(const FaustusBalances *balances, NexusUUID virtual_account, FaustusCurrency currency);
+
+/*
+Summary: a virtual account's part of one money account: what of it sits there,
+  less what is still to leave from there, plus what is on its way. Below zero is
+  money to move at the bank.
+*/
+extern FaustusAmount faustus_balances_share(const FaustusBalances *balances, NexusUUID account, NexusUUID virtual_account, FaustusCurrency currency);
+
+/*
+Summary: faustus_balances_pending gives what has not reached or left an account:
+  in transit to it (above zero), and still to leave it (below zero).
+*/
+extern void faustus_balances_pending(const FaustusBalances *balances, NexusUUID account, FaustusCurrency currency, FaustusAmount *out_incoming,
+                                     FaustusAmount *out_outgoing);
+
+/*
+Summary: one sum the balances hold.
+Fields:
+  virtual_account  nil on accounts that are not counted
+  moved            what the account itself has
+  pending          incoming and outgoing that has not moved, summed
+  quantity         a holding's units
+*/
+typedef struct FaustusBalanceEntry {
+  NexusUUID          account;
+  NexusUUID          virtual_account;
+  FaustusAmount      moved;
+  FaustusAmount      pending;
+  int64              quantity;
+  FaustusCurrency    currency;
+  FaustusAccountKind account_kind;
+} FaustusBalanceEntry;
+
+/*
+Summary: faustus_balances_next lists the sums on the caller's money accounts,
+  holdings and debts, in no order.
+Params: cursor  in and out; 0 to begin
+Returns: FALSE when there are no more.
+*/
+extern boolean faustus_balances_next(const FaustusBalances *balances, uint32 *cursor, FaustusBalanceEntry *out_entry);
+
+/*
+Summary: faustus_ledger_move_lines gives the lines of a move between two virtual
+  accounts, choosing the money accounts.
+Description:
+  Two lines per money account used, adding up to zero on it. It takes from the
+  accounts holding the most of `from` first; what they do not cover stands on the
+  account with the most money, where `from` goes below zero.
+Returns: FF_NONE, FF_NO_MONEY_ACCOUNT, FF_CAPACITY or FF_OVERFLOW.
+Errors: an amount of zero or less is a programmer error (asserts).
+*/
+extern FaustusFault faustus_ledger_move_lines(const FaustusBalances *balances, NexusUUID from, NexusUUID to, FaustusAmount amount,
+                                              FaustusCurrency currency, FaustusLine *out_lines, uint32 capacity, uint32 *out_count);
+
+/* ---------------------------------------------------------------------------- */
+/* PERIODS (outline)                                                             */
+/* ---------------------------------------------------------------------------- */
+
+typedef enum FaustusRhythmUnit {
+  FRU_DAYS,
+  FRU_WEEKS,
+  FRU_MONTHS,
+  FRU_YEARS,
+  FRU_MONTH_END, /* the last day of every `every`th month */
+
+  FRU_COUNT
+} FaustusRhythmUnit;
+
+/*
+Summary: something that repeats every `every` units from `start`. A budget
+  period, an own period, a card cycle and a schedule are all one. every 0 is none.
+  Occurrences are counted from start, so a clamped month end does not drift
+  (see nexus_time_date_add_months).
+*/
+typedef struct FaustusRhythm {
+  FaustusDay        start;
+  uint32            every;
+  FaustusRhythmUnit unit;
+} FaustusRhythm;
+
+/* Summary: the budget period in force from a day on; a changed start day adds one. */
+typedef struct FaustusPeriodRule {
+  FaustusRhythm rhythm; /* FRU_WEEKS or FRU_MONTHS */
+  FaustusDay    from;
+} FaustusPeriodRule;
+
+/* Summary: one stretch of days, both ends included. */
+typedef struct FaustusPeriod {
+  FaustusDay first;
+  FaustusDay last;
+} FaustusPeriod;
+
+/*
+Summary: faustus_period_containing gives the budget period a day is in. The last
+  period under an old rule ends the day before the new rule's start day next
+  comes round.
+Params: rules  ordered by from, at least one
+Returns: FF_NONE or FF_RHYTHM_INVALID.
+*/
+extern FaustusFault faustus_period_containing(const FaustusPeriodRule *rules, uint32 rule_count, FaustusDay day, FaustusPeriod *out_period);
+
+/* Summary: how many periods of a rhythm start within the stretch. */
+extern uint32 faustus_period_starts(const FaustusRhythm *rhythm, FaustusPeriod stretch);
+
+typedef enum FaustusView {
+  FV_WEEK,
+  FV_MONTH,
+  FV_QUARTER,
+  FV_YEAR,
+
+  FV_COUNT
+} FaustusView;
+
+/* Summary: an amount per `from` shown per week, month and so on, by year average. */
+extern FaustusFault faustus_period_view_amount(FaustusAmount amount, const FaustusRhythm *from, FaustusView to, FaustusAmount *out_amount);
+
+/* ---------------------------------------------------------------------------- */
+/* WATERFALL (outline)                                                           */
+/* ---------------------------------------------------------------------------- */
+
+typedef struct FaustusLayer {
+  NexusUUID id;
+  uint32    rank; /* lower is filled first */
+} FaustusLayer;
+
+typedef enum FaustusBucketKind {
+  FBK_FIXED,     /* amount */
+  FBK_PERCENT,   /* points of what entered the layer, or of income */
+  FBK_FILL,      /* what fills its virtual account to the target */
+  FBK_BY_DATE,   /* what reaches the target by its date */
+  FBK_BILLS,     /* cover the bills */
+  FBK_REMAINDER, /* what is left, by weight */
+
+  FBK_COUNT
+} FaustusBucketKind;
+
+/*
+Summary: a rule saying how much goes to a virtual account.
+Fields:
+  points      FBK_PERCENT: hundredths of a percent
+  weight      FBK_REMAINDER: its share among them
+  own_period  every 0: the budget period
+*/
+typedef struct FaustusBucket {
+  NexusUUID id;
+  NexusUUID layer;
+  NexusUUID virtual_account;
+
+  FaustusRhythm own_period;
+  FaustusAmount amount;
+  FaustusAmount minimum;
+
+  uint32            points;
+  uint32            weight;
+  uint32            priority; /* higher fills first within its layer */
+  FaustusBucketKind kind;
+  boolean           of_income;
+} FaustusBucket;
+
+/* Summary: what a virtual account should hold, optionally by a day. */
+typedef struct FaustusTarget {
+  NexusUUID     virtual_account;
+  FaustusAmount amount;
+  FaustusDay    by;
+} FaustusTarget;
+
+typedef enum FaustusLeftover {
+  FL_DEFAULT,
+  FL_RETURN,
+  FL_KEEP,
+  FL_MOVE, /* to another virtual account */
+
+  FL_COUNT
+} FaustusLeftover;
+
+/* Summary: what happens to a virtual account's unspent money. */
+typedef struct FaustusLeftoverRule {
+  NexusUUID       virtual_account;
+  NexusUUID       to;
+  FaustusLeftover rule;
+} FaustusLeftoverRule;
+
+/* Summary: the budget's rules, as stored or as a preview or draft has them. */
+typedef struct FaustusRules {
+  const FaustusLayer        *layers;
+  const FaustusBucket       *buckets;
+  const FaustusTarget       *targets;
+  const FaustusLeftoverRule *leftovers;
+
+  uint32 layer_count;
+  uint32 bucket_count;
+  uint32 target_count;
+  uint32 leftover_count;
+
+  FaustusCurrency currency; /* the primary one */
+} FaustusRules;
+
+/*
+Summary: faustus_waterfall_rules_check says what does not fit: an unknown layer
+  or virtual account, a layer over 100 percent, a missing target.
+Params: out_index  out, may be NULL; the bucket at fault
+*/
+extern FaustusFault faustus_waterfall_rules_check(const FaustusRules *rules, const FaustusChart *chart, uint32 *out_index);
+
+/* Summary: a period's figures for one virtual account. */
+typedef struct FaustusFigure {
+  NexusUUID     virtual_account;
+  FaustusAmount before_spending; /* balance without this period's spending */
+  FaustusAmount divided;         /* what the waterfall has already moved to it this period */
+  FaustusAmount spent;
+} FaustusFigure;
+
+/* Summary: an upcoming bill, for cover the bills. */
+typedef struct FaustusBill {
+  NexusUUID     virtual_account;
+  FaustusAmount missing;
+  FaustusDay    due;
+} FaustusBill;
+
+/*
+Summary: what the waterfall divides, and what it looks at. A preview may fill it
+  by hand, with a typed income.
+*/
+typedef struct FaustusPeriodFigures {
+  FaustusPeriod        period;
+  FaustusAmount        income;
+  FaustusAmount        returned;
+  const FaustusFigure *accounts;
+  const FaustusBill   *bills;
+  uint32               account_count;
+  uint32               bill_count;
+} FaustusPeriodFigures;
+
+/* Summary: the accumulator of a period's figures, from the ledger. */
+typedef struct FaustusFigures FaustusFigures;
+
+extern FaustusFigures *faustus_figures_create(NexusDataArena *arena, const FaustusRules *rules, FaustusPeriod period);
+
+extern FaustusFault faustus_figures_add(FaustusFigures *figures, const FaustusTransaction *transaction);
+
+/* Summary: an upcoming bill the period must cover. */
+extern void faustus_figures_bill_add(FaustusFigures *figures, const FaustusBill *bill);
+
+/* Returns: the figures so far; the accumulator's, until the next add. */
+extern const FaustusPeriodFigures *faustus_figures_get(const FaustusFigures *figures);
+
+#define FAUSTUS_SHARE_DATE_UNMET ((uint32)1u) /* the target's date can no longer be met */
+
+/* Summary: what one bucket asked and got. */
+typedef struct FaustusBucketShare {
+  NexusUUID     bucket;
+  FaustusAmount asked;
+  FaustusAmount given;
+  uint32        flags;
+} FaustusBucketShare;
+
+/*
+Summary: faustus_waterfall_divide divides a period's money over the buckets.
+Description:
+  The same result whatever order the rules are listed in; never more than
+  income plus returned; what no bucket takes stays undivided.
+Params: out_shares  out; bucket_count of them, in the order of the buckets
+Returns: FF_NONE, FF_CAPACITY, FF_OVERFLOW or what rules_check would say.
+*/
+extern FaustusFault faustus_waterfall_divide(const FaustusRules *rules, const FaustusPeriodFigures *figures, FaustusBucketShare *out_shares,
+                                             uint32 capacity);
+
+/* Summary: an amount to move between virtual accounts. */
+typedef struct FaustusMove {
+  NexusUUID     from;
+  NexusUUID     to;
+  FaustusAmount amount;
+} FaustusMove;
+
+/*
+Summary: the moves that make what was already divided match the shares.
+*/
+extern FaustusFault faustus_waterfall_difference(const FaustusPeriodFigures *figures, const FaustusBucketShare *shares, uint32 share_count,
+                                                 FaustusMove *out_moves, uint32 capacity, uint32 *out_count);
+
+/* Summary: the moves of unspent money at a period's or own period's end. */
+extern FaustusFault faustus_waterfall_leftovers(const FaustusRules *rules, const FaustusPeriodFigures *figures, FaustusMove *out_moves,
+                                                uint32 capacity, uint32 *out_count);
+
+/* ---------------------------------------------------------------------------- */
+/* SCHEDULES (outline)                                                           */
+/* ---------------------------------------------------------------------------- */
+
+typedef enum FaustusWeekendShift {
+  FWS_NONE,
+  FWS_BEFORE, /* the Friday before */
+  FWS_AFTER,  /* the Monday after */
+
+  FWS_COUNT
+} FaustusWeekendShift;
+
+/*
+Summary: something that repeats.
+Fields:
+  to_account  a transfer's receiving account; else nil
+  amount      above zero; from account to to_account or the outside
+  income      money comes in to account instead
+  end         last day it may fall on, or FAUSTUS_DAY_NONE
+  count       how many times, or 0
+*/
+typedef struct FaustusSchedule {
+  NexusUUID id;
+  NexusUUID party;
+  NexusUUID account;
+  NexusUUID to_account;
+  NexusUUID virtual_account;
+  NexusUUID category;
+
+  FaustusRhythm   rhythm;
+  FaustusAmount   amount;
+  FaustusCurrency currency;
+
+  FaustusDay          end;
+  uint32              count;
+  FaustusWeekendShift shift;
+  boolean             estimated;
+  boolean             income;
+} FaustusSchedule;
+
+/* Summary: a schedule's amount from a day on. */
+typedef struct FaustusPrice {
+  FaustusDay    from;
+  FaustusAmount amount;
+} FaustusPrice;
+
+/*
+Summary: one occurrence: open while settled is below amount and not skipped.
+Fields:
+  due  the rhythm's day, which names the occurrence
+  day  when it is expected, after the weekend shift or a change to it alone
+*/
+typedef struct FaustusExpected {
+  NexusUUID     schedule;
+  FaustusDay    due;
+  FaustusDay    day;
+  FaustusAmount amount;
+  FaustusAmount settled;
+  boolean       skipped;
+} FaustusExpected;
+
+/*
+Summary: the occurrences due within from..through, as the schedule and its
+  prices give them, earliest first.
+Returns: FF_NONE, FF_RHYTHM_INVALID or FF_CAPACITY.
+*/
+extern FaustusFault faustus_schedule_expected(const FaustusSchedule *schedule, const FaustusPrice *prices, uint32 price_count, FaustusDay from,
+                                              FaustusDay through, FaustusExpected *out_expected, uint32 capacity, uint32 *out_count);
+
+/* Summary: what one virtual account gets and keeps in one coming period. */
+typedef struct FaustusForecast {
+  NexusUUID     virtual_account;
+  FaustusAmount given;
+  FaustusAmount balance; /* at the period's end */
+  uint32        period;  /* 0 is the one after `now` */
+} FaustusForecast;
+
+/*
+Summary: the coming periods under some rules, for the preview of a rule change or
+  a draft.
+Description:
+  Each period divides `income` and the amounts on its days. A virtual account
+  whose money returns is taken as fully spent; others pay only their schedules.
+Params:
+  now      the running period's figures
+  amounts  assumed single incomes and payments; may be NULL when its count is 0
+*/
+extern FaustusFault faustus_waterfall_forecast(const FaustusRules *rules, const FaustusPeriodRule *period_rules, uint32 period_rule_count,
+                                               const FaustusPeriodFigures *now, const FaustusSchedule *schedules, uint32 schedule_count,
+                                               const FaustusSingle *amounts, uint32 amount_count, FaustusAmount income, uint32 periods,
+                                               FaustusForecast *out_forecast, uint32 capacity, uint32 *out_count);
+
+/* Summary: whether a transaction looks like it settles the occurrence. */
+extern boolean faustus_schedule_match(const FaustusSchedule *schedule, const FaustusExpected *expected, const FaustusTransaction *transaction);
+
+/* Summary: a subscription's terms. */
+typedef struct FaustusSubscription {
+  FaustusRhythm notice;   /* every and unit; start unused */
+  FaustusDay    term_end; /* of the trial or minimum term, or the next renewal */
+} FaustusSubscription;
+
+/* Summary: the last day to cancel before the term ends. */
+extern FaustusDay faustus_schedule_cancel_by(const FaustusSubscription *subscription);
+
+/* Summary: a card or pay-later account's rule for being paid off. */
+typedef struct FaustusCardRule {
+  NexusUUID     card;
+  NexusUUID     paying_account;
+  FaustusRhythm collection;
+  FaustusAmount level; /* 0: collected afterwards; else filled to this in advance */
+} FaustusCardRule;
+
+/*
+Summary: the lines of the transfer that pays a card, from the virtual accounts
+  that were spent from.
+*/
+extern FaustusFault faustus_schedule_card_lines(const FaustusCardRule *rule, const FaustusBalances *balances, FaustusLine *out_lines, uint32 capacity,
+                                                uint32 *out_count);
+
+/* ---------------------------------------------------------------------------- */
+/* WEALTH AND DEBTS (outline)                                                    */
+/* ---------------------------------------------------------------------------- */
+
+/* Summary: what a holding's unit, or a whole asset, was worth on a day. */
+typedef struct FaustusValuation {
+  NexusUUID       account;
+  FaustusAmount   value;
+  FaustusCurrency currency;
+  FaustusDay      day;
+  boolean         per_unit;
+} FaustusValuation;
+
+/* Summary: net worth on the balances' day. */
+typedef struct FaustusWorth {
+  FaustusAmount money;
+  FaustusAmount assets;
+  FaustusAmount debts;            /* owed by the owner, below zero */
+  FaustusAmount claims;           /* owed to the owner */
+  FaustusDay    oldest_valuation; /* FAUSTUS_DAY_NONE when none was used */
+} FaustusWorth;
+
+/*
+Summary: net worth in one currency: the latest valuation of each asset on or
+  before the day, other currencies at the rates given.
+Returns: FF_NONE, FF_OVERFLOW, or FF_CURRENCY_UNKNOWN for a missing rate.
+*/
+extern FaustusFault faustus_wealth_worth(const FaustusBalances *balances, FaustusDay day, const FaustusValuation *valuations, uint32 valuation_count,
+                                         const FaustusRate *rates, uint32 rate_count, FaustusCurrency currency, FaustusWorth *out_worth);
+
+/* Summary: a debt's terms from a day on, as the lender states them. */
+typedef struct FaustusDebtTerms {
+  NexusUUID     debt;
+  FaustusRhythm rhythm;
+  FaustusAmount payment;
+  FaustusDay    from;
+  uint32        rate_millionths; /* yearly */
+  boolean       pause;           /* no payments expected; interest runs */
+  boolean       extra_lowers_payment;
+} FaustusDebtTerms;
+
+/* Summary: money paid on top, once (rhythm.every 0) or again and again. */
+typedef struct FaustusExtra {
+  NexusUUID     debt;
+  FaustusRhythm rhythm;
+  FaustusAmount amount;
+} FaustusExtra;
+
+typedef struct FaustusDebtOutlook {
+  FaustusDay    free_on; /* FAUSTUS_DAY_NONE: never */
+  FaustusAmount interest;
+} FaustusDebtOutlook;
+
+/* Params: owed  above zero */
+extern FaustusFault faustus_debt_project(const FaustusDebtTerms *terms, uint32 term_count, FaustusAmount owed, FaustusDay today,
+                                         const FaustusExtra *extras, uint32 extra_count, FaustusDebtOutlook *out_outlook);
+
+/* Summary: the payment per rhythm that finishes by a day. */
+extern FaustusFault faustus_debt_payment_by(const FaustusDebtTerms *terms, uint32 term_count, FaustusAmount owed, FaustusDay today, FaustusDay by,
+                                            FaustusAmount *out_payment);
+
+/* Summary: the proposed interest and repayment of a payment. */
+extern FaustusFault faustus_debt_split(const FaustusDebtTerms *terms, uint32 term_count, FaustusAmount owed, FaustusDay last_paid, FaustusDay paid,
+                                       FaustusAmount payment, FaustusAmount *out_interest, FaustusAmount *out_repaid);
+
+typedef enum FaustusDebtOrder {
+  FDO_HIGHEST_INTEREST,
+  FDO_SMALLEST_FIRST,
+  FDO_OWN, /* as listed */
+
+  FDO_COUNT
+} FaustusDebtOrder;
+
+/* Summary: one debt among several to order. */
+typedef struct FaustusDebtOwed {
+  const FaustusDebtTerms *terms;
+  NexusUUID               debt;
+  FaustusAmount           owed;
+  FaustusAmount           overdue; /* required payments missed; always first */
+  uint32                  term_count;
+} FaustusDebtOwed;
+
+/*
+Summary: the outlook of every debt when `extra` per budget period goes to them
+  in an order.
+Params: out_outlooks  out; debt_count, in the order of debts
+*/
+extern FaustusFault faustus_debt_order(const FaustusDebtOwed *debts, uint32 debt_count, FaustusDebtOrder order, FaustusAmount extra,
+                                       const FaustusPeriodRule *rule, FaustusDay today, FaustusDebtOutlook *out_outlooks);
+
+/* ---------------------------------------------------------------------------- */
+/* RUNWAY AND SUGGESTIONS (outline)                                              */
+/* ---------------------------------------------------------------------------- */
+
+/* Summary: what a scenario spends from one virtual account each budget period. */
+typedef struct FaustusSpending {
+  NexusUUID     virtual_account;
+  FaustusAmount amount;
+} FaustusSpending;
+
+/*
+Summary: a scenario, filled in by the caller: it has made the choices (what to
+  keep, lower or drop, what to sell, which incomes to assume).
+Fields:
+  money      counted money, debts without a plan already taken off
+  spending   per virtual account and budget period; bills excluded
+  schedules  continuing costs, incomes and required debt payments
+  amounts    single amounts in or out, such as a sold asset
+*/
+typedef struct FaustusScenario {
+  FaustusAmount          money;
+  const FaustusSpending *spending;
+  const FaustusSchedule *schedules;
+  const FaustusSingle   *amounts;
+
+  const FaustusPeriodRule *rule;
+
+  uint32     spending_count;
+  uint32     schedule_count;
+  uint32     amount_count;
+  FaustusDay start;
+} FaustusScenario;
+
+typedef struct FaustusRunway {
+  FaustusDay end; /* FAUSTUS_DAY_NONE: does not run out */
+  uint32     months;
+} FaustusRunway;
+
+/*
+Summary: how long the money lasts, period by period.
+Params: out_left  out, may be NULL; the money at the end of each of capacity periods, for the graph
+*/
+extern FaustusFault faustus_runway_project(const FaustusScenario *scenario, FaustusRunway *out_runway, FaustusAmount *out_left, uint32 capacity,
+                                           uint32 *out_count);
+
+typedef enum FaustusSuggestionKind {
+  FSK_OVERSPENT,
+  FSK_IDLE_MONEY,
+  FSK_REPEATED_MOVE,
+  FSK_SHORTFALL,
+  FSK_DEBT_ORDER,
+  FSK_SCHEDULE_SPOTTED,
+  FSK_ESTIMATE_CHANGED,
+  FSK_BUFFER_TARGET,
+
+  FSK_COUNT
+} FaustusSuggestionKind;
+
+/*
+Summary: one suggestion's figures.
+Fields:
+  subject  what it is about: a virtual account, schedule, party or debt
+  other    where the money would come from or go; may be nil
+  state    changes when something new happens; a dismissed suggestion stays
+           hidden while it is the same
+*/
+typedef struct FaustusSuggestion {
+  NexusUUID             subject;
+  NexusUUID             other;
+  FaustusAmount         amount;
+  uint64                state;
+  FaustusSuggestionKind kind;
+} FaustusSuggestion;
+
+/*
+Summary: the moves that cover overspent virtual accounts, or place idle money.
+Description:
+  Overspent: from Unassigned, then returning accounts, then others without a
+  target; never bill or dated-target money, and the Buffer only when
+  unexpected_only. Idle: overspent accounts, late bills and dated targets, then
+  the Buffer up to its target, else the amount alone.
+*/
+extern FaustusFault faustus_suggestion_moves(const FaustusRules *rules, const FaustusBalances *balances, NexusUUID buffer,
+                                             FaustusSuggestion *out_suggestions, uint32 capacity, uint32 *out_count);
+
+/* Summary: a move made in 3 of the last 4 periods, at its middle amount. */
+extern FaustusFault faustus_suggestion_repeated_moves(const FaustusTransaction *transactions, uint32 transaction_count, const FaustusPeriodRule *rule,
+                                                      FaustusDay today, FaustusSuggestion *out_suggestions, uint32 capacity, uint32 *out_count);
+
+/* Summary: the bills and dated targets the rules miss within 12 months. */
+extern FaustusFault faustus_suggestion_shortfalls(const FaustusRules *rules, const FaustusPeriodFigures *coming, uint32 period_count,
+                                                  FaustusSuggestion *out_suggestions, uint32 capacity, uint32 *out_count);
+
+/* Summary: three similar payments to one party at a regular interval. */
+extern boolean faustus_suggestion_schedule(const FaustusTransaction *transactions, uint32 transaction_count, FaustusSchedule *out_schedule);
+
+/* Summary: the new estimate when a schedule's settled amounts drift. */
+extern boolean faustus_suggestion_estimate(const FaustusSchedule *schedule, const FaustusExpected *settled, uint32 settled_count,
+                                           FaustusAmount *out_amount);
+
+/*
+Summary: the Buffer's suggested size: a month of average net income, or the worst
+  twelve months of unexpected payments when more. 0 with no income.
+*/
+extern FaustusAmount faustus_suggestion_buffer_size(FaustusAmount monthly_income, FaustusAmount worst_year_unexpected);
+
+/* ---------------------------------------------------------------------------- */
+/* REPORTS (outline)                                                             */
+/* ---------------------------------------------------------------------------- */
+
+/*
+Summary: totals by category and virtual account of the transactions of a stretch,
+  for the analytics views and the account statement. A statement's opening and
+  closing balances are faustus_balances_account as of those days.
+*/
+typedef struct FaustusReport FaustusReport;
+
+typedef struct FaustusTotal {
+  NexusUUID       category;
+  NexusUUID       virtual_account;
+  FaustusAmount   amount;
+  FaustusCurrency currency;
+} FaustusTotal;
+
+extern FaustusReport *faustus_report_create(NexusDataArena *arena, FaustusPeriod stretch);
+
+extern FaustusFault faustus_report_add(FaustusReport *report, const FaustusTransaction *transaction);
+
+/* Params: cursor  in and out; 0 to begin */
+extern boolean faustus_report_next(const FaustusReport *report, uint32 *cursor, FaustusTotal *out_total);
