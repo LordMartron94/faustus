@@ -2,7 +2,7 @@
 
 #include <faustus.h>
 
-#define F_CHECK(condition) NEXUS_PROGRAM_ASSERT_ALWAYS((condition), "check failed: " #condition)
+#include "./f_test.h"
 
 /* A small chart and one purchase of EUR 23.50 on a counted account, which each test breaks in one way. */
 typedef struct FBooks {
@@ -26,14 +26,6 @@ typedef struct FBooks {
 } FBooks;
 
 #define F_TODAY ((FaustusDay)20000)
-
-static NexusUUID f_id(uint8 number) {
-  byte bytes[16] = {0};
-
-  bytes[15] = number;
-
-  return nexus_identity_uuid_bytes_read(bytes);
-}
 
 static void f_books_make(FBooks *books) {
   nexus_memory_object_clear(*books);

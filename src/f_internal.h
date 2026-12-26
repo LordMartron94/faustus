@@ -4,16 +4,21 @@
 
 #include <faustus.h>
 
-/* An estimated amount, or one the same party asks, may be off by one part in this many. */
+/* Summary: an estimated amount, or one the same party asks, may be off by one part in this many. */
 #define FAUSTUS_SCHEDULE_MATCH_PART 4
 
-/* A total order of IDs, which breaks ties the same way each time. */
+/* Summary: a total order of IDs, which breaks ties the same way each time. */
 static NEXUS_MAYBE_UNUSED boolean f_id_precedes(NexusUUID first, NexusUUID second) {
   return first.hi != second.hi ? first.hi < second.hi : first.lo < second.lo;
 }
 
+/* Summary: TRUE for an account of the caller's: a money account, holding or debt. */
+static NEXUS_MAYBE_UNUSED boolean f_ledger_kind_is_own(FaustusAccountKind kind) {
+  return kind == FAK_MONEY || kind == FAK_HOLDING || kind == FAK_DEBT;
+}
+
 /*
-How many of each unit of a rhythm a year has, so that lengths compare: 364 days
+Summary: how many of each unit of a rhythm a year has, so that lengths compare: 364 days
 are 52 weeks and 12 months, and a month's last day is a month.
 */
 static NEXUS_MAYBE_UNUSED int64 f_period_units_a_year(FaustusRhythmUnit unit) {
@@ -24,7 +29,7 @@ static NEXUS_MAYBE_UNUSED int64 f_period_units_a_year(FaustusRhythmUnit unit) {
   return units[unit];
 }
 
-/* TRUE when the rhythm's cycle is longer than the other's, by year average. */
+/* Summary: TRUE when the rhythm's cycle is longer than the other's, by year average. */
 static NEXUS_MAYBE_UNUSED boolean f_period_is_longer(const FaustusRhythm *rhythm, const FaustusRhythm *other) {
   return (int64)rhythm->every * f_period_units_a_year(other->unit) > (int64)other->every * f_period_units_a_year(rhythm->unit);
 }
@@ -40,3 +45,6 @@ extern boolean f_period_occurrence(const FaustusRhythm *rhythm, int64 number, Fa
 
 /* Summary: the number of the last occurrence on or before a day; FALSE outside the calendar. */
 extern boolean f_period_number(const FaustusRhythm *rhythm, FaustusDay day, int64 *out_number);
+
+/* Summary: the decimals of a currency; FALSE for one Faustus does not know. */
+extern boolean f_money_digits_find(FaustusCurrency currency, uint32 *out_digits);
