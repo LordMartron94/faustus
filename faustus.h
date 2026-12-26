@@ -460,6 +460,11 @@ typedef enum FaustusTransactionKind {
   FTK_COUNT
 } FaustusTransactionKind;
 
+/*
+Summary: faustus_ledger_transaction_kind reads what a transaction is.
+Description: it may be one the ledger has not checked yet. Money in under no
+  category, or under a spending one, is FTK_OTHER.
+*/
 extern FaustusTransactionKind faustus_ledger_transaction_kind(const FaustusChart *chart, const FaustusTransaction *transaction);
 
 /*

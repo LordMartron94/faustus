@@ -636,3 +636,88 @@ uint32 faustus_ledger_moved_mark(const FaustusTransaction *transaction, NexusUUI
 
   return marked;
 }
+
+/* TRUE when the money lines leave each account with what it had. */
+static boolean f_ledger_accounts_keep(const FaustusTransaction *transaction) {
+  uint32 index;
+  uint32 other;
+
+  for (index = 0u; index < transaction->line_count; index++) {
+    const FaustusLine *line = &transaction->lines[index];
+    uint64             sum  = 0u; /* wraps, so that a transaction not yet checked cannot overflow */
+
+    for (other = 0u; other < transaction->line_count; other++) {
+      const FaustusLine *each = &transaction->lines[other];
+
+      if (nexus_uint128_compare(each->account, line->account) && each->currency == line->currency) {
+        sum += (uint64)each->amount;
+      }
+    }
+
+    if (sum != 0u) {
+      return FALSE;
+    }
+  }
+
+  return TRUE;
+}
+
+FaustusTransactionKind faustus_ledger_transaction_kind(const FaustusChart *chart, const FaustusTransaction *transaction) {
+  boolean is_income_category = FALSE;
+  boolean has_outside        = FALSE;
+  boolean has_other          = !nexus_identity_uuid_is_nil(transaction->refunds);
+  uint64  outside            = 0u; /* wraps, as above */
+  uint32  index;
+  uint32  category;
+
+  for (index = 0u; index < transaction->line_count; index++) {
+    const FaustusLine *line = &transaction->lines[index];
+
+    if (line->account_kind == FAK_OPENING) {
+      return FTK_OPENING;
+    }
+
+    if (line->account_kind == FAK_EXCHANGE) {
+      return FTK_EXCHANGE;
+    }
+
+    has_other = has_other || line->account_kind == FAK_HOLDING || line->account_kind == FAK_WRITE_OFF;
+
+    if (line->account_kind == FAK_DEBT) {
+      has_other = has_other || line->amount > 0;
+    }
+
+    if (line->account_kind != FAK_OUTSIDE) {
+      continue;
+    }
+
+    has_outside = TRUE;
+    outside += (uint64)line->amount;
+
+    for (category = 0u; category < chart->category_count; category++) {
+      if (nexus_uint128_compare(chart->categories[category].id, line->category)) {
+        is_income_category = is_income_category || chart->categories[category].income;
+      }
+    }
+  }
+
+  if (has_other) {
+    return FTK_OTHER;
+  }
+
+  if (has_outside) {
+    if ((int64)outside > 0) {
+      return FTK_EXPENSE;
+    }
+
+    return is_income_category ? FTK_INCOME : FTK_OTHER;
+  }
+
+  for (index = 0u; index < transaction->line_count; index++) {
+    if (transaction->lines[index].account_kind != FAK_MONEY) {
+      return FTK_OTHER;
+    }
+  }
+
+  return f_ledger_accounts_keep(transaction) ? FTK_MOVE : FTK_TRANSFER;
+}
