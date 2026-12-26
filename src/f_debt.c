@@ -187,16 +187,50 @@ static FaustusAmount f_debt_payment_find(const FaustusDebtState *start, FaustusD
   return high;
 }
 
+/* The first day after `after` on which the terms in force ask a payment; FAUSTUS_DAY_NONE when there is none until `until`. */
+static FaustusDay f_debt_next_due(const FaustusDebtState *state, FaustusDay after, FaustusDay until) {
+  FaustusDay first = after + 1;
+
+  for (;;) {
+    const FaustusDebtTerms *terms  = f_debt_terms_at(state->terms, state->term_count, first);
+    FaustusDay              next   = until + 1; /* where later terms take over */
+    FaustusDay              found  = FAUSTUS_DAY_NONE;
+    int64                   number = 0;
+    uint32                  index;
+
+    if (first > until || terms == NULL) {
+      return FAUSTUS_DAY_NONE;
+    }
+
+    for (index = 0u; index < state->term_count; index++) {
+      next = state->terms[index].from > first && state->terms[index].from < next ? state->terms[index].from : next;
+    }
+
+    if (!terms->pause && first <= terms->rhythm.start) {
+      found = terms->rhythm.start;
+    } else if (!terms->pause && terms->rhythm.every != 0u && f_period_number(&terms->rhythm, first, &number) &&
+               f_period_occurrence(&terms->rhythm, number, &found) && found < first && !f_period_occurrence(&terms->rhythm, number + 1, &found)) {
+      found = FAUSTUS_DAY_NONE;
+    }
+
+    if (found != FAUSTUS_DAY_NONE && found >= first && found < next) {
+      return found;
+    }
+
+    first = next;
+  }
+}
+
 /* Runs the required payments alone from the day after `today` until `day`; FAUSTUS_DAY_NONE when it is still owed then. */
 static FaustusDay f_debt_end_find(const FaustusDebtState *start, FaustusDay today, FaustusDay day) {
   FaustusDebtState state = *start;
-  FaustusDay       at;
+  FaustusDay       at    = today;
 
-  for (at = today + 1; at <= day; at++) {
-    FaustusAmount required = f_debt_required(&state, at);
+  for (;;) {
+    at = f_debt_next_due(&state, at, day);
 
-    if (required == 0) {
-      continue;
+    if (at == FAUSTUS_DAY_NONE) {
+      break;
     }
 
     f_debt_accrue(&state, at);
@@ -205,7 +239,7 @@ static FaustusDay f_debt_end_find(const FaustusDebtState *start, FaustusDay toda
       break;
     }
 
-    (void)f_debt_pay(&state, required, at);
+    (void)f_debt_pay(&state, f_debt_required(&state, at), at);
 
     if (state.owed == 0) {
       return at;
