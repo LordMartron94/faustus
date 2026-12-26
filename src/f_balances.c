@@ -208,6 +208,25 @@ FaustusAmount faustus_balances_share(const FaustusBalances *balances, NexusUUID 
   return total;
 }
 
+void faustus_balances_pending(const FaustusBalances *balances, NexusUUID account, FaustusCurrency currency, FaustusAmount *out_incoming,
+                              FaustusAmount *out_outgoing) {
+  FaustusAmount incoming = 0;
+  FaustusAmount outgoing = 0;
+  uint_large    index;
+
+  for (index = 0u; index < nexus_data_list_length_get(balances->sums); index++) {
+    const FaustusSum *sum = (const FaustusSum *)nexus_data_list_at_const(balances->sums, index);
+
+    if (nexus_uint128_compare(sum->account, account) && sum->currency == currency) {
+      incoming += sum->incoming;
+      outgoing += sum->outgoing;
+    }
+  }
+
+  *out_incoming = incoming;
+  *out_outgoing = outgoing;
+}
+
 boolean faustus_balances_next(const FaustusBalances *balances, uint32 *cursor, FaustusBalanceEntry *out_entry) {
   const FaustusSum *sum;
 
