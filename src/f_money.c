@@ -100,3 +100,64 @@ uint32 faustus_money_currency_digits(FaustusCurrency currency) {
 
   return digits;
 }
+
+/* 10 to the power of a number of decimals, which is a currency's or a rate's. */
+static int64 f_money_power(uint32 digits) {
+  int64  power = 1;
+  uint32 step;
+
+  for (step = 0u; step < digits; step++) {
+    power *= 10;
+  }
+
+  return power;
+}
+
+FaustusFault faustus_money_convert(FaustusAmount amount, const FaustusRate *rate, FaustusAmount *out_amount) {
+  uint32      given  = faustus_money_currency_digits(rate->from);
+  uint32      made   = faustus_money_currency_digits(rate->to);
+  NexusInt128 up     = nexus_int128_from_int64(made > given ? f_money_power(made - given) : 1);
+  NexusInt128 down   = nexus_int128_from_int64(f_money_power(FAUSTUS_RATE_SCALE + (given > made ? given - made : 0u)));
+  NexusInt128 scaled = nexus_int128_from_int64(0);
+  NexusInt128 quotient;
+  NexusInt128 remainder;
+  NexusInt128 doubled;
+  boolean     is_exact;
+  int64       result = 0;
+
+  /* The product of two 64-bit numbers fits 128 bits; scaled up it may not, and is then no 64-bit answer either. */
+  is_exact = nexus_int128_multiply(nexus_int128_from_int64(amount), nexus_int128_from_int64(rate->value), &scaled);
+  NEXUS_PROGRAM_INVARIANT_ALWAYS(is_exact, "faustus: a product of 64 bits left 128");
+
+  if (!nexus_int128_multiply(scaled, up, &scaled)) {
+    return FF_OVERFLOW;
+  }
+
+  is_exact = nexus_int128_divide_modulo(scaled, down, &quotient, &remainder);
+
+  /* Half a unit or more goes away from zero. The remainder has the sign of what was divided and is smaller than the divisor. */
+  doubled  = nexus_int128_from_int64(0);
+  is_exact = is_exact && nexus_int128_add(remainder, remainder, &doubled);
+
+  if (is_exact && nexus_int128_compare(doubled, down) >= 0) {
+    is_exact = nexus_int128_add(quotient, nexus_int128_from_int64(1), &quotient);
+  } else if (is_exact) {
+    NexusInt128 below = nexus_int128_from_int64(0);
+
+    is_exact = nexus_int128_negate(down, &below);
+
+    if (is_exact && nexus_int128_compare(doubled, below) <= 0) {
+      is_exact = nexus_int128_subtract(quotient, nexus_int128_from_int64(1), &quotient);
+    }
+  }
+
+  NEXUS_PROGRAM_INVARIANT_ALWAYS(is_exact, "faustus: a rounding left 128 bits");
+
+  if (!nexus_int128_to_int64(quotient, &result)) {
+    return FF_OVERFLOW;
+  }
+
+  *out_amount = result;
+
+  return FF_NONE;
+}

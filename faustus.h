@@ -130,6 +130,7 @@ typedef enum FaustusFault {
   FF_CURRENCY_NOT_HELD, /* a line in a currency its account does not hold */
   FF_CATEGORY_LOOP,     /* a category under itself */
   FF_CATEGORY_INCOME,   /* income under spending, or spending under income */
+  FF_SAME_PLACE,        /* money moved or transferred to where it already is */
 
   FF_COUNT
 } FaustusFault;
@@ -646,15 +647,17 @@ Summary: faustus_ledger_move_lines gives the lines of a move between two virtual
   accounts, choosing the money accounts.
 Description:
   Two lines per money account used, adding up to zero on it. It takes from the
-  accounts holding the most of `from` first; what they do not cover stands on the
-  account with the most money, where `from` goes below zero. To make several
-  moves, add each to the balances before asking for the next.
+  open accounts holding the most of `from` first; what they do not cover stands
+  on the open account with the most money, where `from` goes below zero. Ties go
+  to the smallest ID. To make several moves, add each to the balances before
+  asking for the next.
 Params: day  the day of the move, which its lines carry as moved
-Returns: FF_NONE, FF_NO_MONEY_ACCOUNT, FF_CAPACITY or FF_OVERFLOW.
+Returns: FF_NONE, FF_SAME_PLACE, FF_NO_MONEY_ACCOUNT or FF_CAPACITY.
 Errors: an amount of zero or less is a programmer error (asserts).
 */
-extern FaustusFault faustus_ledger_move_lines(const FaustusBalances *balances, NexusUUID from, NexusUUID to, FaustusAmount amount,
-                                              FaustusCurrency currency, FaustusDay day, FaustusLine *out_lines, uint32 capacity, uint32 *out_count);
+extern FaustusFault faustus_ledger_move_lines(const FaustusChart *chart, const FaustusBalances *balances, NexusUUID from, NexusUUID into,
+                                              FaustusAmount amount, FaustusCurrency currency, FaustusDay day, FaustusLine *out_lines, uint32 capacity,
+                                              uint32 *out_count);
 
 /*
 Summary: faustus_balances_counted gives all the money in counted accounts, with
@@ -670,13 +673,49 @@ Description:
   or, when it is nil, those holding the most of the source, as
   faustus_ledger_move_lines chooses. From an account that is not counted it
   arrives in the one given, or Unassigned.
+  Closed virtual accounts are not chosen; what the others do not cover is
+  Unassigned's. Lines of one virtual account stand together, the source first.
 Params: left, arrived  each side's day; FAUSTUS_DAY_NONE while it has not happened
-Returns: FF_NONE, FF_ACCOUNT_UNKNOWN, FF_CAPACITY or FF_OVERFLOW.
+Returns: FF_NONE, FF_SAME_PLACE, FF_ACCOUNT_UNKNOWN or FF_CAPACITY.
 Errors: an amount of zero or less is a programmer error (asserts).
 */
-extern FaustusFault faustus_ledger_transfer_lines(const FaustusChart *chart, const FaustusBalances *balances, NexusUUID from, NexusUUID to,
+extern FaustusFault faustus_ledger_transfer_lines(const FaustusChart *chart, const FaustusBalances *balances, NexusUUID from, NexusUUID into,
                                                   NexusUUID virtual_account, FaustusAmount amount, FaustusCurrency currency, FaustusDay left,
                                                   FaustusDay arrived, FaustusLine *out_lines, uint32 capacity, uint32 *out_count);
+
+/* The lines of a currency exchange. */
+#define FAUSTUS_EXCHANGE_LINES 4u
+
+/*
+Summary: faustus_ledger_exchange_lines gives the lines of changing money of one
+  currency into another, between two money accounts or on one.
+Description:
+  The source loses `sent`, the destination gains `received`, and two FAK_EXCHANGE
+  lines make each currency add up to zero. A counted side takes the virtual
+  account given, or Unassigned when it is nil.
+Params:
+  left, arrived  as for faustus_ledger_transfer_lines
+  out_lines      out; FAUSTUS_EXCHANGE_LINES lines: source, destination, then
+    the two of the exchange
+Returns: FF_NONE or FF_ACCOUNT_UNKNOWN.
+Errors: an amount of zero or less, or one currency twice, is a programmer error
+  (asserts).
+*/
+extern FaustusFault faustus_ledger_exchange_lines(const FaustusChart *chart, NexusUUID from, NexusUUID into, NexusUUID virtual_account,
+                                                  FaustusAmount sent, FaustusCurrency currency, FaustusAmount received,
+                                                  FaustusCurrency received_currency, FaustusDay left, FaustusDay arrived,
+                                                  FaustusLine out_lines[FAUSTUS_EXCHANGE_LINES]);
+
+/*
+Summary: faustus_ledger_moved_mark gives a transaction's lines with its money
+  still to leave or arrive ticked off as moved on a day. A void transaction has
+  none.
+Params:
+  account    only this money account's; nil: every one
+  out_lines  out; transaction->line_count lines, for the `after` of a change
+Returns: how many it newly marked; 0: nothing to write.
+*/
+extern uint32 faustus_ledger_moved_mark(const FaustusTransaction *transaction, NexusUUID account, FaustusDay day, FaustusLine *out_lines);
 
 /* ---------------------------------------------------------------------------- */
 /* PERIODS (outline)                                                             */

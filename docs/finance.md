@@ -105,9 +105,21 @@ transaction as stored (`NULL` for a new one) and as it would be stored.
 
 A **transfer** is money lines on two accounts, each side with its own `moved`
 day, from `faustus_ledger_transfer_lines`; between the two days the money is in
-transit, which the balances show as pending. A **currency
-exchange** adds two `FAK_EXCHANGE` lines so each currency adds up to zero. An
-**opening balance** is a money line into Unassigned against `FAK_OPENING`.
+transit, which the balances show as pending. A **currency exchange** is
+`faustus_ledger_exchange_lines`: the two sides and two `FAK_EXCHANGE` lines, so
+each currency adds up to zero. An **opening balance** is a money line into
+Unassigned against `FAK_OPENING`.
+
+A side still to happen is ticked off later with `faustus_ledger_moved_mark`, and
+the marked lines are written through the change check:
+
+```c
+if (faustus_ledger_moved_mark(&stored, account, day, lines) > 0u) {
+  after       = stored;
+  after.lines = lines;
+  fault       = faustus_ledger_change_check(&chart, &stored, &after, today, NULL);
+}
+```
 
 A **move** is two lines per money account, so no account balance changes. The
 owner names virtual accounts only, so Faustus picks the accounts:
@@ -116,9 +128,12 @@ owner names virtual accounts only, so Faustus picks the accounts:
 FaustusLine lines[MODULE_MOVE_LINES];
 uint32      count;
 
-fault = faustus_ledger_move_lines(balances, holiday_from, holiday_to, amount, euro,
+fault = faustus_ledger_move_lines(&chart, balances, holiday_from, holiday_to, amount, euro,
                                   today, lines, MODULE_MOVE_LINES, &count);
 ```
+
+**Totals** across currencies convert each currency's sum with
+`faustus_money_convert` at the last rate typed, rounded half away from zero.
 
 ## Balances
 
@@ -241,5 +256,7 @@ These are settled by the design and may be overruled.
 - A transaction's kind (expense, transfer, move) is read from its lines, not
   stored.
 - A correction is a void plus a new transaction that names the old one.
-- A move picks the money accounts holding the most of the source first.
+- A move picks the open money accounts holding the most of the source first; a
+  transfer between counted accounts the virtual accounts with the most there.
+- An exchange with no virtual account named is Unassigned's.
 - A likely duplicate is the same account and amount within 3 days.

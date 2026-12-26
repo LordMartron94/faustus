@@ -340,3 +340,302 @@ FaustusFault faustus_ledger_change_check(const FaustusChart *chart, const Faustu
 
   return fault;
 }
+
+/* A total order of IDs, which breaks ties the same way each time. */
+static boolean f_ledger_id_precedes(NexusUUID first, NexusUUID second) {
+  return first.hi != second.hi ? first.hi < second.hi : first.lo < second.lo;
+}
+
+/* TRUE when an amount of this ID is taken after the bound's: the larger amount first, then the smaller ID. */
+static boolean f_ledger_share_follows(FaustusAmount amount, NexusUUID id, FaustusAmount bound, NexusUUID bound_id) {
+  return amount < bound || (amount == bound && f_ledger_id_precedes(bound_id, id));
+}
+
+/* An account whose money may be divided anew in this currency: counted, open and holding it. */
+static boolean f_ledger_account_stands(const FaustusAccount *account, FaustusCurrency currency) {
+  return account->kind == FAK_MONEY && account->counted && !account->closed && f_ledger_account_holds(account, currency);
+}
+
+/* The two lines that move an amount between two virtual accounts on one money account, when there is room. */
+static void f_ledger_move_pair(NexusUUID account, NexusUUID from, NexusUUID into, FaustusCurrency currency, FaustusAmount amount, FaustusDay day,
+                               FaustusLine *out_lines, uint32 capacity, uint32 at) {
+  if (at + 2u > capacity) {
+    return;
+  }
+
+  out_lines[at] = faustus_ledger_line_money(account, from, currency, -amount, day);
+
+  out_lines[at + 1u] = faustus_ledger_line_money(account, into, currency, amount, day);
+}
+
+FaustusFault faustus_ledger_move_lines(const FaustusChart *chart, const FaustusBalances *balances, NexusUUID from, NexusUUID into,
+                                       FaustusAmount amount, FaustusCurrency currency, FaustusDay day, FaustusLine *out_lines, uint32 capacity,
+                                       uint32 *out_count) {
+  const FaustusAccount *fullest       = NULL;
+  FaustusAmount         fullest_total = 0;
+  FaustusAmount         left          = amount;
+  FaustusAmount         last_share    = INT64_MAX_VAL;
+  NexusUUID             last_id       = nexus_identity_uuid_nil();
+  uint32                count         = 0u;
+  uint32                index;
+  uint32                other;
+
+  NEXUS_PROGRAM_PRECONDITION_ALWAYS(amount > 0, "faustus: a move is of an amount above zero");
+
+  if (nexus_uint128_compare(from, into)) {
+    return FF_SAME_PLACE;
+  }
+
+  /* The account with the most money, for what the source does not cover. */
+  for (index = 0u; index < chart->account_count; index++) {
+    const FaustusAccount *account = &chart->accounts[index];
+    FaustusAmount         total   = 0;
+
+    if (!f_ledger_account_stands(account, currency)) {
+      continue;
+    }
+
+    for (other = 0u; other < chart->virtual_account_count; other++) {
+      total += faustus_balances_share(balances, account->id, chart->virtual_accounts[other].id, currency);
+    }
+
+    if (fullest == NULL || f_ledger_share_follows(fullest_total, fullest->id, total, account->id)) {
+      fullest       = account;
+      fullest_total = total;
+    }
+  }
+
+  if (fullest == NULL) {
+    return FF_NO_MONEY_ACCOUNT;
+  }
+
+  /* The accounts that hold some of the source, the most first. */
+  for (;;) {
+    const FaustusAccount *next       = NULL;
+    FaustusAmount         next_share = 0;
+    FaustusAmount         taken;
+
+    if (left <= 0) {
+      break;
+    }
+
+    for (index = 0u; index < chart->account_count; index++) {
+      const FaustusAccount *account = &chart->accounts[index];
+      FaustusAmount         share;
+
+      if (!f_ledger_account_stands(account, currency)) {
+        continue;
+      }
+
+      share = faustus_balances_share(balances, account->id, from, currency);
+
+      if (share > 0 && f_ledger_share_follows(share, account->id, last_share, last_id) &&
+          (next == NULL || f_ledger_share_follows(next_share, next->id, share, account->id))) {
+        next       = account;
+        next_share = share;
+      }
+    }
+
+    if (next == NULL) {
+      break;
+    }
+
+    taken = next_share < left ? next_share : left;
+    f_ledger_move_pair(next->id, from, into, currency, taken, day, out_lines, capacity, count);
+    count += 2u;
+    left -= taken;
+    last_share = next_share;
+    last_id    = next->id;
+  }
+
+  if (left > 0) {
+    /* Every account with some of the source has a pair by now, the fullest one too if it is among them. */
+    if (faustus_balances_share(balances, fullest->id, from, currency) > 0) {
+      for (index = 0u; index + 1u < count && index + 1u < capacity; index += 2u) {
+        if (nexus_uint128_compare(out_lines[index].account, fullest->id)) {
+          out_lines[index].amount -= left;
+          out_lines[index + 1u].amount += left;
+        }
+      }
+    } else {
+      f_ledger_move_pair(fullest->id, from, into, currency, left, day, out_lines, capacity, count);
+      count += 2u;
+    }
+  }
+
+  *out_count = count;
+
+  return count > capacity ? FF_CAPACITY : FF_NONE;
+}
+
+/* One side of a transfer or exchange, when there is room. */
+static void f_ledger_side(NexusUUID account, NexusUUID virtual_account, FaustusCurrency currency, FaustusAmount amount, FaustusDay moved,
+                          FaustusLine *out_lines, uint32 capacity, uint32 at) {
+  if (at < capacity) {
+    out_lines[at] = faustus_ledger_line_money(account, virtual_account, currency, amount, moved);
+  }
+}
+
+FaustusFault faustus_ledger_transfer_lines(const FaustusChart *chart, const FaustusBalances *balances, NexusUUID from, NexusUUID into,
+                                           NexusUUID virtual_account, FaustusAmount amount, FaustusCurrency currency, FaustusDay left,
+                                           FaustusDay arrived, FaustusLine *out_lines, uint32 capacity, uint32 *out_count) {
+  const FaustusAccount *source      = f_ledger_account_find(chart, from);
+  const FaustusAccount *destination = f_ledger_account_find(chart, into);
+  NexusUUID             none        = nexus_identity_uuid_nil();
+  NexusUUID             unassigned  = faustus_ledger_unassigned_id();
+  NexusUUID             named       = virtual_account;
+  NexusUUID             last_id     = nexus_identity_uuid_nil();
+  FaustusAmount         last_share  = INT64_MAX_VAL;
+  FaustusAmount         remaining   = amount;
+  FaustusAmount         unclaimed   = 0;
+  uint32                count       = 0u;
+  uint32                index;
+
+  NEXUS_PROGRAM_PRECONDITION_ALWAYS(amount > 0, "faustus: a transfer is of an amount above zero");
+
+  if (source == NULL || source->kind != FAK_MONEY || destination == NULL || destination->kind != FAK_MONEY) {
+    return FF_ACCOUNT_UNKNOWN;
+  }
+
+  if (nexus_uint128_compare(from, into)) {
+    return FF_SAME_PLACE;
+  }
+
+  if (!source->counted) {
+    /* Nothing of it is for anything yet. */
+    if (!destination->counted) {
+      named = none;
+    } else if (nexus_identity_uuid_is_nil(named)) {
+      named = unassigned;
+    }
+
+    f_ledger_side(from, none, currency, -amount, left, out_lines, capacity, 0u);
+    f_ledger_side(into, named, currency, amount, arrived, out_lines, capacity, 1u);
+    *out_count = 2u;
+
+    return capacity < 2u ? FF_CAPACITY : FF_NONE;
+  }
+
+  for (;;) {
+    NexusUUID     chosen = named;
+    FaustusAmount taken  = remaining;
+
+    if (remaining <= 0) {
+      break;
+    }
+
+    if (nexus_identity_uuid_is_nil(named)) {
+      /* The next largest share of the source that an open virtual account has there. */
+      boolean       is_found   = FALSE;
+      FaustusAmount next_share = 0;
+
+      for (index = 0u; index < chart->virtual_account_count; index++) {
+        const FaustusVirtualAccount *each  = &chart->virtual_accounts[index];
+        FaustusAmount                share = each->closed ? 0 : faustus_balances_share(balances, from, each->id, currency);
+
+        if (share > 0 && f_ledger_share_follows(share, each->id, last_share, last_id) &&
+            (!is_found || f_ledger_share_follows(next_share, chosen, share, each->id))) {
+          is_found   = TRUE;
+          chosen     = each->id;
+          next_share = share;
+        }
+      }
+
+      if (!is_found) {
+        unclaimed = remaining;
+
+        break;
+      }
+
+      taken      = next_share < remaining ? next_share : remaining;
+      last_share = next_share;
+      last_id    = chosen;
+    }
+
+    f_ledger_side(from, chosen, currency, -taken, left, out_lines, capacity, count);
+    count += 1u;
+
+    if (destination->counted) {
+      f_ledger_side(into, chosen, currency, taken, arrived, out_lines, capacity, count);
+      count += 1u;
+    }
+
+    remaining -= taken;
+  }
+
+  if (unclaimed > 0) {
+    /* What no share covers is Unassigned's, in the lines it has when it was among them. */
+    boolean is_among = faustus_balances_share(balances, from, unassigned, currency) > 0;
+
+    for (index = 0u; is_among && index < count && index < capacity; index++) {
+      if (nexus_uint128_compare(out_lines[index].virtual_account, unassigned)) {
+        out_lines[index].amount += out_lines[index].amount < 0 ? -unclaimed : unclaimed;
+      }
+    }
+
+    if (!is_among) {
+      f_ledger_side(from, unassigned, currency, -unclaimed, left, out_lines, capacity, count);
+      count += 1u;
+
+      if (destination->counted) {
+        f_ledger_side(into, unassigned, currency, unclaimed, arrived, out_lines, capacity, count);
+        count += 1u;
+      }
+    }
+  }
+
+  /* An account that is not counted gets it in one line. */
+  if (!destination->counted) {
+    f_ledger_side(into, none, currency, amount, arrived, out_lines, capacity, count);
+    count += 1u;
+  }
+
+  *out_count = count;
+
+  return count > capacity ? FF_CAPACITY : FF_NONE;
+}
+
+FaustusFault faustus_ledger_exchange_lines(const FaustusChart *chart, NexusUUID from, NexusUUID into, NexusUUID virtual_account, FaustusAmount sent,
+                                           FaustusCurrency currency, FaustusAmount received, FaustusCurrency received_currency, FaustusDay left,
+                                           FaustusDay arrived, FaustusLine out_lines[FAUSTUS_EXCHANGE_LINES]) {
+  const FaustusAccount *source      = f_ledger_account_find(chart, from);
+  const FaustusAccount *destination = f_ledger_account_find(chart, into);
+  NexusUUID             none        = nexus_identity_uuid_nil();
+  NexusUUID             named;
+
+  NEXUS_PROGRAM_PRECONDITION_ALWAYS(sent > 0 && received > 0, "faustus: an exchange is of amounts above zero");
+  NEXUS_PROGRAM_PRECONDITION_ALWAYS(currency != received_currency, "faustus: an exchange is of two currencies");
+
+  if (source == NULL || source->kind != FAK_MONEY || destination == NULL || destination->kind != FAK_MONEY) {
+    return FF_ACCOUNT_UNKNOWN;
+  }
+
+  named = nexus_identity_uuid_is_nil(virtual_account) ? faustus_ledger_unassigned_id() : virtual_account;
+
+  out_lines[0] = faustus_ledger_line_money(from, source->counted ? named : none, currency, -sent, left);
+  out_lines[1] = faustus_ledger_line_money(into, destination->counted ? named : none, received_currency, received, arrived);
+  out_lines[2] = faustus_ledger_line_other(FAK_EXCHANGE, none, none, currency, sent);
+  out_lines[3] = faustus_ledger_line_other(FAK_EXCHANGE, none, none, received_currency, -received);
+
+  return FF_NONE;
+}
+
+uint32 faustus_ledger_moved_mark(const FaustusTransaction *transaction, NexusUUID account, FaustusDay day, FaustusLine *out_lines) {
+  boolean is_any = nexus_identity_uuid_is_nil(account);
+  uint32  marked = 0u;
+  uint32  index;
+
+  for (index = 0u; index < transaction->line_count; index++) {
+    FaustusLine *line = &out_lines[index];
+
+    *line = transaction->lines[index];
+
+    if ((transaction->flags & FAUSTUS_TRANSACTION_VOID) == 0u && line->account_kind == FAK_MONEY && line->moved == FAUSTUS_DAY_NONE &&
+        (is_any || nexus_uint128_compare(line->account, account))) {
+      line->moved = day;
+      marked++;
+    }
+  }
+
+  return marked;
+}
