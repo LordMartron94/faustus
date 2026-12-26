@@ -293,6 +293,20 @@ linked transactions, so a voided one opens its occurrence again.
 The forecast and the runway take the same commitments, as
 `faustus_schedule_bills` does for cover the bills.
 
+## Subscriptions
+
+A subscription is a schedule with terms (`FaustusSubscription`): the day its
+trial or minimum term ends or it renews, the notice period and how often it
+renews after that. Ask `faustus_subscription_cancel_by` with today: it gives the
+next renewal that can still be stopped and the last day to do so, or none. For
+an overview `faustus_subscription_cost` gives each commitment's next payment and
+what it comes to per month and year; adding them up is the caller's.
+
+To cancel, set the schedule's `end` to the last payment's day.
+`faustus_subscription_freed` says how much set-aside money that leaves spare, for
+a move the owner makes or not, and `faustus_subscription_later_charge` whether a
+transaction looks like a charge that should not have come.
+
 ## Cards and pay-later
 
 A card is a counted money account, so a purchase on it takes from its virtual

@@ -1244,6 +1244,12 @@ typedef enum FaustusWeekendShift {
 } FaustusWeekendShift;
 
 /*
+As a schedule's end: it was cancelled before its first payment, so the rhythm
+names none. No date has this number.
+*/
+#define FAUSTUS_DAY_NEVER ((FaustusDay)(INT64_MIN_VAL + 1))
+
+/*
 Summary: something that repeats.
 Fields:
   to_account       a transfer's receiving account; else nil
@@ -1253,7 +1259,7 @@ Fields:
                    one or more
   amount           above zero; from account to to_account or the outside
   income           money comes in to account instead; not with a to_account
-  end              the last day the rhythm may name, or FAUSTUS_DAY_NONE
+  end              the last day the rhythm may name, FAUSTUS_DAY_NONE or FAUSTUS_DAY_NEVER
   count            how many times, or 0 for no limit
   estimated        the amount is a guess: a payment of another amount settles it too
 */
@@ -1456,14 +1462,95 @@ extern FaustusFault faustus_waterfall_forecast(const FaustusRules *rules, const 
                                                const FaustusSingle *amounts, uint32 amount_count, FaustusAmount income, uint32 periods,
                                                FaustusForecast *out_forecast, uint32 capacity, uint32 *out_count);
 
-/* Summary: a subscription's terms. */
+/* ---------------------------------------------------------------------------- */
+/* SUBSCRIPTIONS                                                                 */
+/* ---------------------------------------------------------------------------- */
+
+/*
+Summary: a subscription's terms. The subscription itself is a schedule.
+Fields:
+  notice    how long before a renewal it must be cancelled; every and unit,
+            start unused; every 0: no notice period
+  renewal   how often it renews again after term_end; every and unit, start
+            unused; every 0: once, after which it can be ended at any time
+  term_end  the day the trial or minimum term is over, or it next renews: the
+            first day of the term that is to be stopped; FAUSTUS_DAY_NONE: none
+*/
 typedef struct FaustusSubscription {
-  FaustusRhythm notice;   /* every and unit; start unused */
-  FaustusDay    term_end; /* of the trial or minimum term, or the next renewal */
+  FaustusRhythm notice;
+  FaustusRhythm renewal;
+  FaustusDay    term_end;
 } FaustusSubscription;
 
-/* Summary: the last day to cancel before the term ends. */
-extern FaustusDay faustus_schedule_cancel_by(const FaustusSubscription *subscription);
+/*
+Summary: faustus_subscription_cancel_by gives the next renewal that can still be
+  stopped and the last day to cancel it.
+Description:
+  That day is the notice period before the renewal, less one day; where a month
+  is shorter it comes out early, never late. Renewals are counted from term_end,
+  so a month end does not drift.
+Params:
+  today         the first renewal with a last day on or after it is given
+  out_renews    out; FAUSTUS_DAY_NONE when no date binds any more
+  out_cancel_by out; as out_renews
+Returns: FF_NONE; FF_RHYTHM_INVALID for a period in month ends or an unknown
+  unit; FF_OVERFLOW outside the calendar.
+*/
+extern FaustusFault faustus_subscription_cancel_by(const FaustusSubscription *subscription, FaustusDay today, FaustusDay *out_renews,
+                                                   FaustusDay *out_cancel_by);
+
+/* Summary: what something that repeats costs. */
+typedef struct FaustusCost {
+  FaustusDay    next; /* the next day that is still to be paid; FAUSTUS_DAY_NONE: no more */
+  FaustusAmount amount;
+  FaustusAmount per_month;
+  FaustusAmount per_year;
+} FaustusCost;
+
+/*
+Summary: faustus_subscription_cost gives the next payment of a commitment from a
+  day on and what its amount comes to per month and year, by year average
+  (faustus_period_view_amount).
+Description: money in, a transfer and a schedule with nothing more to pay cost
+  nothing: next is FAUSTUS_DAY_NONE and every amount 0.
+Returns: FF_NONE, what faustus_schedule_check says, or FF_OVERFLOW.
+*/
+extern FaustusFault faustus_subscription_cost(const FaustusCommitment *commitment, FaustusDay today, FaustusCost *out_cost);
+
+/*
+Summary: faustus_subscription_later_charge says whether a transaction looks like
+  a charge for something that was cancelled.
+Description:
+  It pays the schedule (faustus_schedule_paid) after the last payment, or, when
+  none was to follow, on or after the day it was cancelled. Where the schedule
+  names a party the transaction names it too and is within a quarter of the
+  amount; else it is the amount exactly. A day within
+  FAUSTUS_SCHEDULE_MATCH_DAYS of the last payment is that payment. A charge the
+  caller has linked to a payment is the caller's to leave out.
+Params:
+  last       the last payment's day, or FAUSTUS_DAY_NONE
+  cancelled  the day it was cancelled
+  amount     what it asked then
+*/
+extern boolean faustus_subscription_later_charge(const FaustusSchedule *schedule, FaustusDay last, FaustusDay cancelled, FaustusAmount amount,
+                                                 const FaustusTransaction *transaction);
+
+/*
+Summary: faustus_subscription_freed gives how much of the money set aside a
+  cancelled schedule no longer needs, to offer a move of it. It moves nothing.
+Description:
+  What the schedule's virtual account holds beyond what the other payments from
+  it due around now (31 days either side of today, none after the first payment
+  that will not come) still lack, and no more than that first payment. 0 for Unassigned money and for money in or a transfer.
+Params:
+  commitments  all of them, the cancelled one as it was before it ended
+  cancelled    its index
+  last         the rhythm's day of its last payment, or FAUSTUS_DAY_NONE
+  held         what its virtual account holds in its currency
+Returns: FF_NONE, what faustus_schedule_check says, or FF_OVERFLOW.
+*/
+extern FaustusFault faustus_subscription_freed(const FaustusCommitment *commitments, uint32 commitment_count, uint32 cancelled, FaustusDay last,
+                                               FaustusDay today, FaustusAmount held, FaustusAmount *out_amount);
 
 /* ---------------------------------------------------------------------------- */
 /* CARDS AND PAY-LATER                                                           */
