@@ -277,3 +277,23 @@ FaustusFault faustus_period_view_amount(FaustusAmount amount, const FaustusRhyth
 
   return f_money_quotient_round(scaled, nexus_int128_from_int64((int64)from->every * views_a_year[view]), out_amount);
 }
+
+/* A budget of a century of weeks would be further than anyone plans. */
+#define FAUSTUS_PERIODS_MOST 1200u
+
+FaustusFault faustus_period_until(const FaustusPeriodRule *rules, uint32 rule_count, FaustusPeriod period, FaustusDay day, uint32 *out_count) {
+  FaustusFault fault = FF_NONE;
+  uint32       count;
+
+  for (count = 1u; fault == FF_NONE && day > period.last; count++) {
+    if (count >= FAUSTUS_PERIODS_MOST) {
+      return FF_OVERFLOW;
+    }
+
+    fault = faustus_period_containing(rules, rule_count, period.last + 1, &period);
+  }
+
+  *out_count = count;
+
+  return fault;
+}

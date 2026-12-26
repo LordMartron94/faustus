@@ -364,7 +364,7 @@ static void f_figures_test(void) {
   december.first = f_day("2026-12-01");
   december.last  = f_day("2026-12-31");
   nexus_data_arena_initialize(&arena);
-  figures = faustus_figures_create(&arena, &rules, december);
+  figures = faustus_figures_create(&arena, &rules, december, december.first);
 
   f_outside(figures, "2026-11-25", NULL, divide, 0u, 1000);         /* November's income */
   f_outside(figures, "2026-11-28", "2026-12-01", divide, 0u, 2000); /* counted towards December */
@@ -439,6 +439,7 @@ static void f_difference_test(void) {
 #define F_PROPERTY_ROUNDS  4000u
 #define F_PROPERTY_LAYERS  3u
 #define F_PROPERTY_BUCKETS 9u
+#define F_PROPERTY_GOALS   3u /* virtual accounts with a target, which several buckets may feed */
 
 /* The same numbers on every run: a linear congruential generator. */
 static uint64 f_random(uint64 *state, uint64 below) {
@@ -466,6 +467,14 @@ static void f_random_rules(uint64 *state, FaustusBucket *buckets, uint32 count) 
     buckets[index].weight    = (uint32)f_random(state, 4u);
     buckets[index].of_income = f_random(state, 2u) == 0u;
 
+    /* A third of the fixed ones fill to a need instead: to a target, by its date, or the bills. */
+    if (kind == FBK_FIXED && f_random(state, 3u) == 0u) {
+      static const FaustusBucketKind needs[3] = {FBK_FILL, FBK_BY_DATE, FBK_BILLS};
+
+      buckets[index].kind            = needs[f_random(state, 3u)];
+      buckets[index].virtual_account = f_id(200u + f_random(state, F_PROPERTY_GOALS));
+    }
+
     if (kind == FBK_PERCENT) {
       buckets[index].points = (uint32)f_random(state, 10001u - points[layer]);
       points[layer] += buckets[index].points;
@@ -485,6 +494,11 @@ static void f_property_test(void) {
   FaustusBucket      shuffled[F_PROPERTY_BUCKETS];
   FaustusBucketShare shares[F_PROPERTY_BUCKETS];
   FaustusBucketShare again[F_PROPERTY_BUCKETS];
+
+  FaustusTarget     targets[F_PROPERTY_GOALS];
+  FaustusFigure     accounts[F_PROPERTY_GOALS];
+  FaustusBill       bills[F_PROPERTY_GOALS];
+  FaustusPeriodRule monthly;
 
   uint64 state = 7u;
   uint32 round;
@@ -514,6 +528,37 @@ static void f_property_test(void) {
     rules.layer_count  = F_PROPERTY_LAYERS;
     rules.buckets      = buckets;
     rules.bucket_count = count;
+
+    nexus_memory_object_clear(monthly);
+    nexus_memory_object_clear(targets);
+    nexus_memory_object_clear(accounts);
+    nexus_memory_object_clear(bills);
+    monthly.rhythm.every = 1u;
+    monthly.rhythm.unit  = FRU_MONTHS;
+
+    for (index = 0u; index < F_PROPERTY_GOALS; index++) {
+      targets[index].virtual_account  = f_id(200u + index);
+      targets[index].amount           = 1 + (FaustusAmount)f_random(&state, 9000u);
+      targets[index].by               = 20000 + (FaustusDay)f_random(&state, 700u);
+      accounts[index].virtual_account = targets[index].virtual_account;
+      accounts[index].before_spending = (FaustusAmount)f_random(&state, 5000u) - 500;
+      bills[index].virtual_account    = targets[index].virtual_account;
+      bills[index].amount             = (FaustusAmount)f_random(&state, 9000u);
+      bills[index].due                = 20000 + (FaustusDay)f_random(&state, 60u);
+      bills[index].periods            = 1u + (uint32)f_random(&state, 12u);
+    }
+
+    figures.period.first  = 20000;
+    figures.period.last   = 20030;
+    figures.accounts      = accounts;
+    figures.account_count = F_PROPERTY_GOALS;
+    figures.bills         = bills;
+    figures.bill_count    = F_PROPERTY_GOALS;
+    rules.targets         = targets;
+    rules.target_count    = F_PROPERTY_GOALS;
+    rules.periods         = &monthly;
+    rules.period_count    = 1u;
+
     F_CHECK(faustus_waterfall_divide(&rules, &figures, shares) == FF_NONE);
 
     for (index = 0u; index < count; index++) {
