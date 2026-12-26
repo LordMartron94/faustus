@@ -119,6 +119,11 @@ transit, which the balances show as pending. A **currency exchange** is
 each currency adds up to zero. An **opening balance** is a money line into
 Unassigned against `FAK_OPENING`.
 
+A **corrected transfer** that names no virtual account keeps what the money was
+for: `faustus_ledger_transfer_again` splits the new amount as the replaced one
+was, and gives no line when the side that says so has changed, such as when
+another account now pays, for `faustus_ledger_transfer_lines` to choose anew.
+
 A side still to happen is ticked off later with `faustus_ledger_moved_mark`, and
 the marked lines are written through the change check:
 

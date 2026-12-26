@@ -2,8 +2,9 @@
 
 #include <faustus.h>
 
-#define F_CHECK(condition) NEXUS_PROGRAM_ASSERT_ALWAYS((condition), "check failed: " #condition)
-#define F_TODAY            ((FaustusDay)20000)
+#include "./f_test.h"
+
+#define F_TODAY ((FaustusDay)20000)
 
 /*
 A counted bank account, a broker that is not counted and cash, with an opening of
@@ -27,14 +28,6 @@ typedef struct FBooks {
   NexusUUID       unassigned;
   NexusUUID       groceries;
 } FBooks;
-
-static NexusUUID f_id(uint8 number) {
-  byte bytes[16] = {0};
-
-  bytes[15] = number;
-
-  return nexus_identity_uuid_bytes_read(bytes);
-}
 
 static void f_books_make(FBooks *books) {
   NexusUUID none = nexus_identity_uuid_nil();
