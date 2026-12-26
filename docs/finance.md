@@ -358,7 +358,23 @@ keeps is the rule, the limits and the day collected through.
   "what if", with extra payments that are not saved),
   `faustus_debt_payment_by` the payment that finishes by a day, and
   `faustus_debt_order` what an extra amount per period does in an order.
-  Interest runs by the day over a year of 365.
+  Interest runs by the day over a year of 365, each day at the rate of the terms
+  in force, and is added to what is owed at each payment. An extra with
+  `with_payments` follows the required payment days and stops in a pause. A debt
+  that outgrows the numbers is never repaid. Nothing is assumed forgiven.
+
+### Worked examples
+
+To be agreed with Mr. Hoorn. Owed EUR 1,000.00 on 1 January 2026.
+
+| Terms | Result |
+|---|---|
+| 0%, 300.00 on the 15th | repaid 15 April, the last payment 100.00 |
+| 12%, 500.00 on the 1st from February | repaid 1 April, 15.04 interest |
+| 0%, 300.00 and 200.00 extra with each | repaid 15 February |
+| 12% paused until 1 March, then 6%, 2,000.00 | repaid 1 March, 19.40 interest (59 days at 12%) |
+| 12%, 5.00 a month | never repaid |
+| 0%, finish by 30 April, payments on the 15th | 250.00 a payment |
 - **Runway:** `faustus_runway_project` over a scenario the module fills.
 - **Suggestions:** one function per rule, each returning figures and a `state`
   number. The module stores the state of a dismissed one and hides the
