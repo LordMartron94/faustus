@@ -284,6 +284,62 @@ static void f_change_rules_check(void) {
   F_CHECK(f_change_is(&change, FALSE, FF_CHECKED));
 }
 
+static void f_balances_check(void) {
+  NexusDataArena   arena;
+  FaustusBalances *balances;
+  FBooks           opening;
+  FBooks           pending;
+  FBooks           huge;
+
+  nexus_data_arena_initialize(&arena);
+  balances = faustus_balances_create(&arena, F_TODAY);
+
+  /* An opening balance: EUR 100.00 on the bank, in Unassigned. */
+  f_books_make(&opening);
+  opening.lines[0] = faustus_ledger_line_money(opening.bank, opening.unassigned, opening.euro, 10000, F_TODAY);
+  opening.lines[1] = faustus_ledger_line_other(FAK_OPENING, nexus_identity_uuid_nil(), nexus_identity_uuid_nil(), opening.euro, -10000);
+  F_CHECK(faustus_balances_add(balances, &opening.transaction) == FF_NONE);
+  F_CHECK(faustus_balances_account(balances, opening.bank, opening.euro) == 10000);
+  F_CHECK(faustus_balances_account(balances, opening.bank, opening.dollar) == 0);
+  F_CHECK(faustus_balances_virtual(balances, opening.unassigned, opening.euro) == 10000);
+  F_CHECK(faustus_balances_counted(balances, opening.euro) == 10000);
+
+  /* A purchase not yet debited has left its virtual account and not the bank. */
+  f_books_make(&pending);
+  pending.lines[0].moved = FAUSTUS_DAY_NONE;
+  F_CHECK(faustus_balances_add(balances, &pending.transaction) == FF_NONE);
+  F_CHECK(faustus_balances_account(balances, pending.bank, pending.euro) == 10000);
+  F_CHECK(faustus_balances_virtual(balances, pending.groceries, pending.euro) == -2350);
+  F_CHECK(faustus_balances_counted(balances, pending.euro) == 7650);
+
+  F_CHECK(faustus_balances_remove(balances, &pending.transaction) == FF_NONE);
+  F_CHECK(faustus_balances_virtual(balances, pending.groceries, pending.euro) == 0);
+  F_CHECK(faustus_balances_counted(balances, pending.euro) == 10000);
+
+  /* A void transaction counts for nothing, and neither does one of a later day. */
+  f_books_make(&pending);
+  pending.transaction.flags = FAUSTUS_TRANSACTION_VOID;
+  F_CHECK(faustus_balances_add(balances, &pending.transaction) == FF_NONE);
+  pending.transaction.flags = 0u;
+  pending.transaction.day   = F_TODAY + 1;
+  pending.lines[0].moved    = F_TODAY + 1;
+  F_CHECK(faustus_balances_add(balances, &pending.transaction) == FF_NONE);
+  F_CHECK(faustus_balances_account(balances, pending.bank, pending.euro) == 10000);
+  F_CHECK(faustus_balances_virtual(balances, pending.groceries, pending.euro) == 0);
+
+  /* What would not fit is refused and changes nothing, in whatever account or virtual account it lands. */
+  f_books_make(&huge);
+  huge.lines[0] = faustus_ledger_line_money(huge.bank, huge.groceries, huge.euro, INT64_MAX_VAL - 1, F_TODAY);
+  F_CHECK(faustus_balances_add(balances, &huge.transaction) == FF_OVERFLOW);
+  F_CHECK(faustus_balances_account(balances, huge.bank, huge.euro) == 10000);
+  F_CHECK(faustus_balances_virtual(balances, huge.groceries, huge.euro) == 0);
+  huge.lines[0].amount = INT64_MIN_VAL;
+  F_CHECK(faustus_balances_add(balances, &huge.transaction) == FF_OVERFLOW);
+  F_CHECK(faustus_balances_counted(balances, huge.euro) == 10000);
+
+  nexus_data_arena_release(&arena);
+}
+
 static void f_currencies_check(void) {
   FaustusCurrency euro = FAUSTUS_CURRENCY_NONE;
   FaustusCurrency other;
@@ -324,6 +380,7 @@ int main(void) {
   f_faults_check();
   f_transaction_rules_check();
   f_change_rules_check();
+  f_balances_check();
 
   return 0;
 }
