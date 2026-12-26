@@ -276,6 +276,29 @@ period, or a shorter own period, began. The caller records them with
 division. `faustus_waterfall_divide` counts those not yet recorded, so a preview
 and a confirmed period say the same.
 
+## Closing and rule changes
+
+A closed period is kept by the module as it was when the owner confirmed it: its
+shares and figures. `faustus_closing_check` says whether a period may be closed,
+and nothing divides a closed one again. Every write of money to divide goes
+through `faustus_closing_route`, so that late income counts in the open period.
+Spending that reaches a closed period keeps its day; comparing the kept figures
+with the books now (`faustus_closing_adjustments`) is what shows it.
+
+A rule change holds from the current period or a later one
+(`faustus_rules_from`). The module keeps each change with the rule before and
+after it, and asks `faustus_rules_at` for the rules of a period: the current
+ones, later changes taken back and due ones made.
+
+```c
+faustus_rules_at(arena, &rules, changes, change_count, period.first, &then);
+fault = faustus_waterfall_divide(&then, &figures, shares);
+```
+
+The preview of a change is `faustus_waterfall_forecast`, once without it and
+once with it among the changes: this period as confirming it would leave it, then
+the coming ones, with money that returns taken as spent and bills paid.
+
 ## Schedules
 
 A `FaustusCommitment` is a schedule with its price history and the occurrences the
