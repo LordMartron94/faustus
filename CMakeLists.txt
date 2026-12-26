@@ -14,7 +14,7 @@ target_link_libraries(faustus
 )
 
 if(BUILD_TESTING)
-    foreach(faustus_test projection ledger transfer period)
+    foreach(faustus_test projection ledger transfer period correction purchase)
         string(REPLACE "projection_" "" faustus_test_target "faustus_${faustus_test}_tests")
         add_executable(${faustus_test_target} "tests/f_${faustus_test}_tests.c")
         target_link_libraries(${faustus_test_target} PRIVATE Faustus::Faustus)
