@@ -2,6 +2,8 @@
 
 #include <faustus.h>
 
+#include "./f_internal.h"
+
 /*
 The currencies of ISO 4217 by how many decimals their smallest unit has, each
 list its codes with a space between. BGN and ANG are withdrawn and kept, for
@@ -113,25 +115,12 @@ static int64 f_money_power(uint32 digits) {
   return power;
 }
 
-FaustusFault faustus_money_convert(FaustusAmount amount, const FaustusRate *rate, FaustusAmount *out_amount) {
-  uint32      given  = faustus_money_currency_digits(rate->from);
-  uint32      made   = faustus_money_currency_digits(rate->to);
-  NexusInt128 up     = nexus_int128_from_int64(made > given ? f_money_power(made - given) : 1);
-  NexusInt128 down   = nexus_int128_from_int64(f_money_power(FAUSTUS_RATE_SCALE + (given > made ? given - made : 0u)));
-  NexusInt128 scaled = nexus_int128_from_int64(0);
+FaustusFault f_money_quotient_round(NexusInt128 scaled, NexusInt128 down, FaustusAmount *out_amount) {
   NexusInt128 quotient;
   NexusInt128 remainder;
   NexusInt128 doubled;
   boolean     is_exact;
   int64       result = 0;
-
-  /* The product of two 64-bit numbers fits 128 bits; scaled up it may not, and is then no 64-bit answer either. */
-  is_exact = nexus_int128_multiply(nexus_int128_from_int64(amount), nexus_int128_from_int64(rate->value), &scaled);
-  NEXUS_PROGRAM_INVARIANT_ALWAYS(is_exact, "faustus: a product of 64 bits left 128");
-
-  if (!nexus_int128_multiply(scaled, up, &scaled)) {
-    return FF_OVERFLOW;
-  }
 
   is_exact = nexus_int128_divide_modulo(scaled, down, &quotient, &remainder);
 
@@ -160,4 +149,23 @@ FaustusFault faustus_money_convert(FaustusAmount amount, const FaustusRate *rate
   *out_amount = result;
 
   return FF_NONE;
+}
+
+FaustusFault faustus_money_convert(FaustusAmount amount, const FaustusRate *rate, FaustusAmount *out_amount) {
+  uint32      given  = faustus_money_currency_digits(rate->from);
+  uint32      made   = faustus_money_currency_digits(rate->to);
+  NexusInt128 up     = nexus_int128_from_int64(made > given ? f_money_power(made - given) : 1);
+  NexusInt128 down   = nexus_int128_from_int64(f_money_power(FAUSTUS_RATE_SCALE + (given > made ? given - made : 0u)));
+  NexusInt128 scaled = nexus_int128_from_int64(0);
+  boolean     is_exact;
+
+  /* The product of two 64-bit numbers fits 128 bits; scaled up it may not, and is then no 64-bit answer either. */
+  is_exact = nexus_int128_multiply(nexus_int128_from_int64(amount), nexus_int128_from_int64(rate->value), &scaled);
+  NEXUS_PROGRAM_INVARIANT_ALWAYS(is_exact, "faustus: a product of 64 bits left 128");
+
+  if (!nexus_int128_multiply(scaled, up, &scaled)) {
+    return FF_OVERFLOW;
+  }
+
+  return f_money_quotient_round(scaled, down, out_amount);
 }

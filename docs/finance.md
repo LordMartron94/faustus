@@ -198,6 +198,23 @@ is `faustus_debt_project` with extra payments that are not saved.
 
 ## Periods and the waterfall
 
+The budget period is a list of rules: the one first chosen, and one more for each
+time the owner changed it, each with the day it was changed.
+
+```c
+rules[count].rhythm = new_rhythm;  /* every 1 FRU_MONTHS from the new start day */
+rules[count].from   = today;
+
+/* The preview: where the open period ends under the longer list. */
+fault = faustus_period_containing(rules, count + 1u, today, &open);
+
+/* "A year": the periods that start within 12 months, here the open one first. */
+fault = faustus_period_year(rules, count + 1u, open.first, periods, capacity, &listed);
+```
+
+`faustus_period_starts` counts how often an own period starts in a budget period,
+and `faustus_period_view_amount` shows an amount per week, month, quarter or year.
+
 The waterfall needs figures of a period: the income to divide, and per virtual
 account its balance before this period's spending and what the waterfall has
 already moved. Faustus collects them from the same transactions:
