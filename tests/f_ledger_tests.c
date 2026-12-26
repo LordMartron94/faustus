@@ -459,7 +459,42 @@ static void f_faults_check(void) {
   }
 }
 
+static void f_kind_check(void) {
+  FBooks books;
+
+  f_books_make(&books);
+  F_CHECK(faustus_ledger_transaction_kind(&books.chart, &books.transaction) == FTK_EXPENSE);
+
+  /* Money in under an income category is income; under another, or none, it is not. */
+  books.lines[0].amount      = 2350;
+  books.lines[1].amount      = -2350;
+  books.categories[0].income = TRUE;
+  F_CHECK(faustus_ledger_transaction_kind(&books.chart, &books.transaction) == FTK_INCOME);
+  books.categories[0].income = FALSE;
+  F_CHECK(faustus_ledger_transaction_kind(&books.chart, &books.transaction) == FTK_OTHER);
+
+  /* A refund is neither. */
+  books.categories[0].income = TRUE;
+  books.transaction.refunds  = f_id(101);
+  F_CHECK(faustus_ledger_transaction_kind(&books.chart, &books.transaction) == FTK_OTHER);
+  books.transaction.refunds = nexus_identity_uuid_nil();
+
+  books.lines[1].account_kind = FAK_OPENING;
+  F_CHECK(faustus_ledger_transaction_kind(&books.chart, &books.transaction) == FTK_OPENING);
+  books.lines[1].account_kind = FAK_EXCHANGE;
+  F_CHECK(faustus_ledger_transaction_kind(&books.chart, &books.transaction) == FTK_EXCHANGE);
+  books.lines[1].account_kind = FAK_DEBT;
+  F_CHECK(faustus_ledger_transaction_kind(&books.chart, &books.transaction) == FTK_OTHER);
+
+  books.lines[0] = faustus_ledger_line_money(books.bank, books.groceries, books.euro, -100, F_TODAY);
+  books.lines[1] = faustus_ledger_line_money(books.broker, nexus_identity_uuid_nil(), books.euro, 100, F_TODAY);
+  F_CHECK(faustus_ledger_transaction_kind(&books.chart, &books.transaction) == FTK_TRANSFER);
+  books.lines[1] = faustus_ledger_line_money(books.bank, books.unassigned, books.euro, 100, F_TODAY);
+  F_CHECK(faustus_ledger_transaction_kind(&books.chart, &books.transaction) == FTK_MOVE);
+}
+
 int main(void) {
+  f_kind_check();
   f_currencies_check();
   f_faults_check();
   f_transaction_rules_check();
