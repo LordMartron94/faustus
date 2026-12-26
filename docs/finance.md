@@ -279,9 +279,17 @@ The forecast and the runway take the same commitments, and
 ## Wealth, debts, runway, suggestions
 
 - **Holdings** are accounts. A line on one carries the money that moved and the
-  `quantity` bought or sold; a split is a line with a quantity and no amount.
-  `faustus_wealth_worth` adds money, the latest valuations and debts. A listed thing,
-  such as a car, is a holding of quantity 1.
+  `quantity` bought or sold. A purchase or sale is money out of or into a money
+  account and its virtual account against the holding, so it is neither spending
+  nor income. A split, and something already owned at an unknown cost, is one
+  line with a quantity and no amount; with a cost, the other side is
+  `FAK_OPENING`. A listed thing, such as a car, is a holding of quantity 1.
+- **Net worth** is `faustus_wealth_worth` on balances of the day asked about:
+  money, each holding at its latest valuation on or before that day
+  (`faustus_wealth_holding_value`, which also says how old the valuation is),
+  debts and claims. A holding never valued counts at what was paid.
+  `faustus_wealth_held_check` refuses fewer units than none, and
+  `faustus_wealth_emergency` gives what of a value counts to live on.
 - **Debts** are accounts whose balance is negative when the owner owes. A payment
   is money out, the debt up, and interest to the outside world under an expense
   category; `faustus_debt_split` proposes the split. A write-off is a debt line

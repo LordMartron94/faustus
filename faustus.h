@@ -145,6 +145,7 @@ typedef enum FaustusFault {
   FF_NOT_OPEN,           /* nothing is still to pay of the occurrence */
   FF_SETTLE_UNFIT,       /* a transaction that does not pay the schedule */
   FF_SETTLE_OVER,        /* more settled than the transaction holds unlinked */
+  FF_HOLDING_SHORT,      /* fewer units of a holding than none */
 
   FF_COUNT
 } FaustusFault;
@@ -504,7 +505,8 @@ extern FaustusFault faustus_ledger_category_check(const FaustusChart *chart, Nex
 Summary: faustus_ledger_transaction_check says whether a transaction, as it
   stands, keeps the ledger's rules.
 Description:
-  The rules: at least two lines; the lines of each currency add up to zero; every
+  The rules: at least two lines, or the one of a quantity correction (a
+  FAK_HOLDING line with a quantity and no amount, such as a split); the lines of each currency add up to zero; every
   account, virtual account and category is in the chart; via is a money account
   that no line is on; only a money line that has not moved is estimated;
   every line on a counted money account names exactly one virtual account and no
@@ -1396,7 +1398,12 @@ extern FaustusFault faustus_schedule_card_lines(const FaustusCardRule *rule, con
 /* WEALTH AND DEBTS (outline)                                                    */
 /* ---------------------------------------------------------------------------- */
 
-/* Summary: what one unit of a holding was worth on a day. A listed thing is a holding of quantity 1. */
+/*
+Summary: what one unit of a holding was worth on a day. A listed thing is a
+  holding of quantity 1.
+Description: the caller keeps every valuation; a later one never replaces an
+  earlier one, and of two of one day the later in the array counts.
+*/
 typedef struct FaustusValuation {
   NexusUUID       account;
   FaustusAmount   value;
@@ -1404,18 +1411,66 @@ typedef struct FaustusValuation {
   FaustusDay      day;
 } FaustusValuation;
 
-/* Summary: net worth on the balances' day. */
+/* Summary: what is held of one holding, and what it counts for. */
+typedef struct FaustusHoldingValue {
+  int64         quantity;  /* with FAUSTUS_QUANTITY_SCALE decimals */
+  FaustusAmount paid;      /* what was paid for it less what sales brought; below zero when they brought more */
+  FaustusAmount value;     /* 0 when none is held */
+  FaustusDay    valued_on; /* the day of the valuation used; FAUSTUS_DAY_NONE when there is none */
+} FaustusHoldingValue;
+
+/*
+Summary: faustus_wealth_holding_value gives a holding on the balances' day, at
+  its latest valuation on or before `day`.
+Description:
+  The value is the quantity times that unit's value, rounded half away from
+  zero. A holding never valued by then counts at what was paid, and at nothing
+  when sales brought more.
+Params:
+  currency  the holding's; valuations and lines of another are passed over
+  day       the day the balances were made for
+Returns: FF_NONE or FF_OVERFLOW.
+*/
+extern FaustusFault faustus_wealth_holding_value(const FaustusBalances *balances, NexusUUID holding, FaustusCurrency currency, FaustusDay day,
+                                                 const FaustusValuation *valuations, uint32 valuation_count, FaustusHoldingValue *out_value);
+
+/*
+Summary: faustus_wealth_held_check says whether every holding has no fewer
+  units than none: more cannot be sold than is held.
+Returns: FF_NONE or FF_HOLDING_SHORT.
+*/
+extern FaustusFault faustus_wealth_held_check(const FaustusBalances *balances);
+
+/* A share of a value is in percent. */
+#define FAUSTUS_SHARE_WHOLE 100u
+
+/*
+Summary: faustus_wealth_emergency gives what of a holding's value counts when
+  the owner has to live on it: the share of it they would get by selling, 0
+  when they would not sell.
+Description: rounded toward zero, so that it never counts more than there is.
+Params: share  at most FAUSTUS_SHARE_WHOLE
+*/
+extern FaustusAmount faustus_wealth_emergency(FaustusAmount value, uint32 share);
+
+/* Summary: net worth on the balances' day, in one currency. */
 typedef struct FaustusWorth {
-  FaustusAmount money;
-  FaustusAmount assets;
+  FaustusAmount money;            /* money accounts, with what is in transit and less what is still to leave */
+  FaustusAmount assets;           /* holdings, at their values */
   FaustusAmount debts;            /* owed by the owner, below zero */
   FaustusAmount claims;           /* owed to the owner */
+  FaustusAmount total;            /* the four together */
   FaustusDay    oldest_valuation; /* FAUSTUS_DAY_NONE when none was used */
 } FaustusWorth;
 
 /*
-Summary: net worth in one currency: each holding's quantity on the balances' day
-  at its latest valuation on or before `day`, other currencies at the rates given.
+Summary: faustus_wealth_worth gives net worth at face value, without tax or
+  forgiveness deductions: each holding as faustus_wealth_holding_value gives
+  it, other currencies at the rates given.
+Params:
+  day    the day the balances were made for
+  rates  from a currency into `currency`; of two of one currency the later in
+    the array counts
 Returns: FF_NONE, FF_OVERFLOW, or FF_CURRENCY_UNKNOWN for a missing rate.
 */
 extern FaustusFault faustus_wealth_worth(const FaustusBalances *balances, FaustusDay day, const FaustusValuation *valuations, uint32 valuation_count,

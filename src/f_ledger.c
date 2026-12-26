@@ -228,8 +228,12 @@ static FaustusFault f_ledger_via_check(const FaustusChart *chart, const FaustusT
 FaustusFault faustus_ledger_transaction_check(const FaustusChart *chart, const FaustusTransaction *transaction, uint32 *out_line) {
   FaustusFault fault = FF_NONE;
   uint32       index = transaction->line_count;
+  boolean      is_correction;
 
-  if (transaction->line_count < 2u) {
+  /* A quantity correction, such as a split, moves no money and stands alone. */
+  is_correction = transaction->line_count == 1u && transaction->lines[0].account_kind == FAK_HOLDING && transaction->lines[0].amount == 0;
+
+  if (transaction->line_count < 2u && !is_correction) {
     fault = FF_LINES_TOO_FEW;
   } else if (transaction->day == FAUSTUS_DAY_NONE) {
     fault = FF_DAY_MISSING;
