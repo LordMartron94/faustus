@@ -322,3 +322,136 @@ boolean faustus_schedule_match(const FaustusSchedule *schedule, const FaustusExp
 
   return is_near_in_amount;
 }
+
+/* How many days a unit of a rhythm lasts at most, in the order of the units. */
+static const int64 faustus_schedule_unit_days[] = {1, 7, 31, 366, 31};
+
+/* Room past a period for the next occurrence of a schedule. */
+#define FAUSTUS_SCHEDULE_SPARE 31
+
+/* What of an occurrence was paid before the period, and what in it or later. */
+static void f_schedule_payments_split(const FaustusPayment *payments, uint32 count, const FaustusExpected *expected, FaustusPeriod period,
+                                      FaustusAmount *out_within, FaustusAmount *out_later) {
+  uint32 index;
+
+  *out_within = 0;
+  *out_later  = 0;
+
+  for (index = 0u; index < count; index++) {
+    const FaustusPayment *payment = &payments[index];
+
+    if (payment->due != expected->due || !nexus_uint128_compare(payment->schedule, expected->schedule) || payment->day < period.first) {
+      continue;
+    }
+
+    if (payment->day > period.last) {
+      *out_later += payment->amount;
+    } else {
+      *out_within += payment->amount;
+    }
+  }
+}
+
+static void f_schedule_bill_put(FaustusBill *out_bills, uint32 capacity, uint32 *count, const FaustusBill *bill) {
+  if (*count < capacity) {
+    out_bills[*count] = *bill;
+  }
+
+  (*count)++;
+}
+
+FaustusFault faustus_schedule_bills(const FaustusCommitment *commitments, uint32 commitment_count, const FaustusPayment *payments,
+                                    uint32 payment_count, const FaustusPeriodRule *rules, uint32 rule_count, FaustusPeriod period,
+                                    FaustusBill *out_bills, uint32 capacity, uint32 *out_count) {
+  NexusDataArena arena;
+  FaustusFault   fault = FF_NONE;
+  uint32         count = 0u;
+  uint32         at;
+
+  NEXUS_PROGRAM_PRECONDITION_ALWAYS(rule_count > 0u, "faustus: no period rule");
+  nexus_data_arena_initialize(&arena);
+
+  for (at = 0u; fault == FF_NONE && at < commitment_count; at++) {
+    const FaustusCommitment *commitment = &commitments[at];
+    const FaustusSchedule   *schedule   = commitment->schedule;
+    FaustusExpected         *expected;
+    FaustusBill              bill;
+
+    FaustusDay through;
+    boolean    is_billed = FALSE;
+    boolean    is_longer;
+    uint32     found = 0u;
+    uint32     index;
+
+    if (schedule->income || !nexus_identity_uuid_is_nil(schedule->to_account) || nexus_identity_uuid_is_nil(schedule->virtual_account) ||
+        nexus_uint128_compare(schedule->virtual_account, faustus_ledger_unassigned_id())) {
+      continue;
+    }
+
+    fault = faustus_schedule_check(schedule);
+
+    if (fault != FF_NONE) {
+      break;
+    }
+
+    bill.virtual_account = schedule->virtual_account;
+
+    through = period.last + ((int64)schedule->rhythm.every * faustus_schedule_unit_days[schedule->rhythm.unit]) + FAUSTUS_SCHEDULE_SPARE;
+    fault   = faustus_schedule_expected(commitment, commitment->since, through, NULL, 0u, &found);
+
+    if (fault != FF_CAPACITY && fault != FF_NONE) {
+      break;
+    }
+
+    expected = (FaustusExpected *)nexus_data_arena_allocate(&arena, ((uint_large)found + 1u) * NEXUS_SIZEOF(*expected));
+    fault    = faustus_schedule_expected(commitment, commitment->since, through, expected, found, &found);
+
+    /* What was paid this period, or is due by its end. */
+    for (index = 0u; fault == FF_NONE && index < found; index++) {
+      const FaustusExpected *each   = &expected[index];
+      FaustusAmount          within = 0;
+      FaustusAmount          later  = 0;
+      FaustusAmount          amount;
+
+      f_schedule_payments_split(payments, payment_count, each, period, &within, &later);
+      amount = each->day <= period.last ? within + later + faustus_schedule_lacking(each) : within;
+
+      if (amount > 0) {
+        bill.amount  = amount;
+        bill.due     = each->day;
+        bill.periods = 1u;
+        f_schedule_bill_put(out_bills, capacity, &count, &bill);
+        is_billed = TRUE;
+      }
+    }
+
+    is_longer = f_period_is_longer(&schedule->rhythm, &rules[rule_count - 1u].rhythm);
+
+    /* A rarer one saves for its next occurrence in the periods that have none of it. */
+    for (index = 0u; fault == FF_NONE && is_longer && !is_billed && index < found; index++) {
+      const FaustusExpected *each    = &expected[index];
+      uint32                 periods = 1u;
+
+      if (each->day <= period.last || faustus_schedule_lacking(each) == 0) {
+        continue;
+      }
+
+      fault        = faustus_period_until(rules, rule_count, period, each->day, &periods);
+      bill.amount  = faustus_schedule_lacking(each);
+      bill.due     = each->day;
+      bill.periods = periods;
+      f_schedule_bill_put(out_bills, capacity, &count, &bill);
+      is_billed = TRUE;
+    }
+  }
+
+  nexus_data_arena_release(&arena);
+
+  if (fault != FF_NONE) {
+    return fault;
+  }
+
+  *out_count = count;
+
+  return count > capacity ? FF_CAPACITY : FF_NONE;
+}

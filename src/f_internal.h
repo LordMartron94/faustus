@@ -10,6 +10,23 @@ static NEXUS_MAYBE_UNUSED boolean f_id_precedes(NexusUUID first, NexusUUID secon
 }
 
 /*
+How many of each unit of a rhythm a year has, so that lengths compare: 364 days
+are 52 weeks and 12 months, and a month's last day is a month.
+*/
+static NEXUS_MAYBE_UNUSED int64 f_period_units_a_year(FaustusRhythmUnit unit) {
+  static const int64 units[] = {364, 52, 12, 1, 12};
+
+  NEXUS_PROGRAM_PRECONDITION_ALWAYS(unit < FRU_COUNT, "faustus: not a unit of a rhythm");
+
+  return units[unit];
+}
+
+/* TRUE when the rhythm's cycle is longer than the other's, by year average. */
+static NEXUS_MAYBE_UNUSED boolean f_period_is_longer(const FaustusRhythm *rhythm, const FaustusRhythm *other) {
+  return (int64)rhythm->every * f_period_units_a_year(other->unit) > (int64)other->every * f_period_units_a_year(rhythm->unit);
+}
+
+/*
 Summary: scaled divided by down, above zero, rounded half away from zero.
 Returns: FF_NONE, or FF_OVERFLOW when it does not fit 64 bits.
 */

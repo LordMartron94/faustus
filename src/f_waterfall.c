@@ -10,6 +10,7 @@ layers above left. Nothing here depends on the order the rules are listed in.
 #include "./f_internal.h"
 
 #define FAUSTUS_WHOLE_POINTS 10000u /* 100 percent in hundredths of one */
+#define FAUSTUS_UNCAPPED     (-1)   /* the need of a bucket that asks whatever its account holds */
 
 /* A bucket where the waterfall reaches it. */
 typedef struct FaustusSlot {
@@ -86,6 +87,9 @@ static FaustusFault f_waterfall_rules_fit(const FaustusRules *rules, uint32 *out
       fault = FF_RULE_AMOUNT;
     } else if (bucket->kind == FBK_PERCENT && f_waterfall_percentage_is_over(rules, index)) {
       fault = FF_PERCENTAGE_OVER;
+    } else if ((bucket->own_period.every > 0u && (bucket->kind != FBK_FIXED || bucket->own_period.unit >= FRU_COUNT || rules->period_count == 0u)) ||
+               (bucket->kind == FBK_BY_DATE && rules->period_count == 0u)) {
+      fault = FF_RHYTHM_INVALID;
     }
 
     if (fault != FF_NONE) {
@@ -112,22 +116,94 @@ static const FaustusVirtualAccount *f_waterfall_virtual_find(const FaustusChart 
   return NULL;
 }
 
-static boolean f_waterfall_target_is_set(const FaustusRules *rules, const FaustusBucket *bucket) {
+static const FaustusTarget *f_waterfall_target_find(const FaustusRules *rules, NexusUUID virtual_account) {
   uint32 index;
 
   for (index = 0u; index < rules->target_count; index++) {
-    const FaustusTarget *target = &rules->targets[index];
-
-    if (nexus_uint128_compare(target->virtual_account, bucket->virtual_account) && (bucket->kind != FBK_BY_DATE || target->by != FAUSTUS_DAY_NONE)) {
-      return TRUE;
+    if (nexus_uint128_compare(rules->targets[index].virtual_account, virtual_account)) {
+      return &rules->targets[index];
     }
   }
 
-  return FALSE;
+  return NULL;
+}
+
+static boolean f_waterfall_target_is_set(const FaustusRules *rules, const FaustusBucket *bucket) {
+  const FaustusTarget *target = f_waterfall_target_find(rules, bucket->virtual_account);
+
+  return target != NULL && (bucket->kind != FBK_BY_DATE || target->by != FAUSTUS_DAY_NONE);
+}
+
+/* A 128-bit sum of amounts held to what 64 bits say. */
+static FaustusAmount f_waterfall_clamp(NexusInt128 amount) {
+  int64 held = 0;
+
+  if (nexus_int128_to_int64(amount, &held)) {
+    return held;
+  }
+
+  return nexus_int128_compare(amount, nexus_int128_from_int64(0)) < 0 ? INT64_MIN_VAL : INT64_MAX_VAL;
+}
+
+static NexusInt128 f_waterfall_plus(NexusInt128 sum, FaustusAmount amount) {
+  boolean is_exact = nexus_int128_add(sum, nexus_int128_from_int64(amount), &sum);
+
+  NEXUS_PROGRAM_INVARIANT_ALWAYS(is_exact, "faustus: a sum of amounts left 128 bits");
+
+  return sum;
+}
+
+/* The amount over `periods`, rounded up so that they hold all of it. */
+static FaustusAmount f_waterfall_spread(FaustusAmount amount, uint32 periods) {
+  FaustusAmount over = periods == 0u ? 1 : (FaustusAmount)periods;
+
+  return (amount / over) + (amount % over > 0 ? 1 : 0);
+}
+
+/* What a fixed bucket's amount for its own period comes to in this budget period. */
+static FaustusAmount f_waterfall_own_amount(const FaustusRules *rules, FaustusPeriod period, const FaustusBucket *bucket, FaustusAmount amount) {
+  const FaustusRhythm *own = &bucket->own_period;
+  const FaustusRhythm *budget;
+  NexusInt128          share = nexus_int128_from_int64(0);
+  NexusInt128          length;
+  NexusInt128          quotient = nexus_int128_from_int64(0);
+  boolean              is_exact;
+  uint32               starts;
+
+  if (own->every == 0u) {
+    return amount;
+  }
+
+  budget = &rules->periods[rules->period_count - 1u].rhythm;
+
+  if (!f_period_is_longer(own, budget)) {
+    starts = faustus_period_starts(own, period);
+
+    if (starts != 0u && amount > INT64_MAX_VAL / (FaustusAmount)starts) {
+      return INT64_MAX_VAL;
+    }
+
+    return amount * (FaustusAmount)starts;
+  }
+
+  if (period.last < own->start) {
+    return 0;
+  }
+
+  /* amount times the budget's length over the own one, rounded up. */
+  length   = nexus_int128_from_int64((int64)own->every * f_period_units_a_year(budget->unit));
+  is_exact = nexus_int128_multiply(nexus_int128_from_int64(amount), nexus_int128_from_int64((int64)budget->every * f_period_units_a_year(own->unit)),
+                                   &share) &&
+             nexus_int128_add(share, nexus_int128_from_int64(((int64)own->every * f_period_units_a_year(budget->unit)) - 1), &share) &&
+             nexus_int128_divide(share, length, &quotient);
+  NEXUS_PROGRAM_INVARIANT_ALWAYS(is_exact, "faustus: a share of 64 bits left 128");
+
+  return f_waterfall_clamp(quotient);
 }
 
 /* What a bucket asks, its minimum aside: `entering` is what its layer has. */
-static FaustusAmount f_waterfall_ask(const FaustusBucket *bucket, FaustusAmount entering, FaustusAmount income) {
+static FaustusAmount f_waterfall_ask(const FaustusRules *rules, FaustusPeriod period, const FaustusBucket *bucket, FaustusAmount entering,
+                                     FaustusAmount income) {
   FaustusAmount base     = bucket->of_income ? income : entering;
   NexusInt128   scaled   = nexus_int128_from_int64(0);
   NexusInt128   quotient = nexus_int128_from_int64(0);
@@ -136,7 +212,7 @@ static FaustusAmount f_waterfall_ask(const FaustusBucket *bucket, FaustusAmount 
 
   switch (bucket->kind) {
   case FBK_FIXED:
-    return bucket->amount;
+    return f_waterfall_own_amount(rules, period, bucket, bucket->amount);
   case FBK_REMAINDER:
     return 0;
   case FBK_PERCENT:
@@ -151,7 +227,8 @@ static FaustusAmount f_waterfall_ask(const FaustusBucket *bucket, FaustusAmount 
   case FBK_BILLS:
   case FBK_COUNT:
   default:
-    NEXUS_PROGRAM_PANIC("faustus: the waterfall does not divide by this kind of bucket yet");
+    /* Those that fill to a need are asked by it, not here. */
+    NEXUS_PROGRAM_PANIC("faustus: not a kind of bucket");
 
     return 0;
   }
@@ -205,13 +282,47 @@ static uint32 f_waterfall_group_get(const FaustusSlot *slots, uint32 count, uint
   return end - at;
 }
 
+/*
+What the other buckets of its account leave a bucket of its need: what was given
+them, and in its own priority what those before it ask.
+*/
+static FaustusAmount f_waterfall_left_of_need(const FaustusBucketShare *out_shares, const FaustusSlot *slots, uint32 at, const FaustusAmount *need,
+                                              uint32 bucket_count) {
+  uint32        own  = slots[at].index;
+  NexusInt128   left = nexus_int128_from_int64(need[own]);
+  boolean       is_before;
+  uint32        index;
+  uint32        other;
+  FaustusAmount result;
+
+  for (index = 0u; index < bucket_count; index++) {
+    if (index == own || !nexus_uint128_compare(out_shares[index].virtual_account, out_shares[own].virtual_account)) {
+      continue;
+    }
+
+    is_before = FALSE;
+
+    for (other = 0u; other < at; other++) {
+      is_before = is_before || (slots[other].index == index && slots[other].priority == slots[at].priority);
+    }
+
+    left = f_waterfall_plus(left, is_before ? -out_shares[index].asked : -out_shares[index].given);
+  }
+
+  result = f_waterfall_clamp(left);
+
+  return result > 0 ? result : 0;
+}
+
 /* One layer: its priorities, the higher first, then its remainder buckets. */
-static void f_waterfall_layer_divide(const FaustusRules *rules, const FaustusSlot *slots, uint32 count, FaustusAmount income, FaustusAmount *pool,
-                                     FaustusAmount *wanted, FaustusPart *parts, FaustusAmount *shares, FaustusBucketShare *out_shares) {
+static void f_waterfall_layer_divide(const FaustusRules *rules, FaustusPeriod period, const FaustusSlot *slots, uint32 count, FaustusAmount income,
+                                     FaustusAmount *pool, const FaustusAmount *need, FaustusAmount *wanted, FaustusPart *parts, FaustusAmount *shares,
+                                     FaustusBucketShare *out_shares) {
   FaustusAmount entering = *pool;
   uint64        weights  = 0u;
   uint32        rest     = 0u;
   uint32        at;
+  uint32        member;
   uint32        size;
 
   /* What was reserved for this layer enters it too. */
@@ -219,18 +330,28 @@ static void f_waterfall_layer_divide(const FaustusRules *rules, const FaustusSlo
     entering += out_shares[slots[at].index].given;
   }
 
-  for (at = 0u; at < count; at++) {
-    const FaustusBucket *bucket = &rules->buckets[slots[at].index];
-    FaustusAmount        asked  = f_waterfall_ask(bucket, entering, income);
-    FaustusAmount        given  = out_shares[slots[at].index].given;
-
-    out_shares[slots[at].index].asked = asked > bucket->minimum ? asked : bucket->minimum;
-    wanted[slots[at].index] =
-        bucket->kind != FBK_REMAINDER && out_shares[slots[at].index].asked > given ? out_shares[slots[at].index].asked - given : 0;
-  }
-
   for (at = 0u; at < count; at += size) {
     size = f_waterfall_group_get(slots, count, at, TRUE);
+
+    for (member = at; member < at + size; member++) {
+      const FaustusBucket *bucket = &rules->buckets[slots[member].index];
+      FaustusAmount        given  = out_shares[slots[member].index].given;
+      FaustusAmount        asked;
+      FaustusAmount        minimum;
+
+      if (need[slots[member].index] == FAUSTUS_UNCAPPED) {
+        asked   = f_waterfall_ask(rules, period, bucket, entering, income);
+        minimum = f_waterfall_own_amount(rules, period, bucket, bucket->minimum);
+        asked   = asked > minimum ? asked : minimum;
+      } else {
+        asked = f_waterfall_left_of_need(out_shares, slots, member, need, rules->bucket_count);
+      }
+
+      asked                                 = asked > given ? asked : given;
+      out_shares[slots[member].index].asked = asked;
+      wanted[slots[member].index]           = bucket->kind != FBK_REMAINDER ? asked - given : 0;
+    }
+
     f_waterfall_give(rules, slots + at, size, wanted, pool, parts, shares, out_shares);
   }
 
@@ -288,6 +409,269 @@ FaustusFault faustus_waterfall_rules_check(const FaustusRules *rules, const Faus
     }
   }
 
+  for (index = 0u; fault == FF_NONE && index < rules->target_count; index++) {
+    if (rules->targets[index].amount <= 0) {
+      fault = FF_RULE_AMOUNT;
+    }
+  }
+
+  for (index = 0u; fault == FF_NONE && index < rules->leftover_count; index++) {
+    const FaustusLeftoverRule   *leftover = &rules->leftovers[index];
+    const FaustusVirtualAccount *receiver = f_waterfall_virtual_find(chart, leftover->to);
+
+    if (leftover->rule != FL_MOVE) {
+      continue;
+    }
+
+    if (nexus_uint128_compare(leftover->to, leftover->virtual_account) || nexus_uint128_compare(leftover->to, faustus_ledger_unassigned_id())) {
+      fault = FF_SAME_PLACE;
+    } else if (receiver == NULL) {
+      fault = FF_VIRTUAL_ACCOUNT_UNKNOWN;
+    } else if (receiver->closed) {
+      fault = FF_ACCOUNT_CLOSED;
+    } else if (faustus_waterfall_leftover(rules, leftover->to, NULL) != FL_KEEP) {
+      fault = FF_LEFTOVER_CHAIN;
+    }
+  }
+
+  return fault;
+}
+
+FaustusLeftover faustus_waterfall_leftover(const FaustusRules *rules, NexusUUID virtual_account, NexusUUID *out_to) {
+  boolean is_fed      = FALSE;
+  boolean is_covering = FALSE;
+  uint32  index;
+
+  if (out_to != NULL) {
+    *out_to = nexus_identity_uuid_nil();
+  }
+
+  for (index = 0u; index < rules->leftover_count; index++) {
+    const FaustusLeftoverRule *leftover = &rules->leftovers[index];
+
+    if (leftover->rule == FL_DEFAULT || !nexus_uint128_compare(leftover->virtual_account, virtual_account)) {
+      continue;
+    }
+
+    if (out_to != NULL && leftover->rule == FL_MOVE) {
+      *out_to = leftover->to;
+    }
+
+    return leftover->rule;
+  }
+
+  for (index = 0u; index < rules->bucket_count; index++) {
+    if (nexus_uint128_compare(rules->buckets[index].virtual_account, virtual_account)) {
+      is_fed      = TRUE;
+      is_covering = is_covering || rules->buckets[index].kind == FBK_BILLS;
+    }
+  }
+
+  return is_fed && !is_covering && f_waterfall_target_find(rules, virtual_account) == NULL ? FL_RETURN : FL_KEEP;
+}
+
+static int32 f_waterfall_figure_compare(const void *left, const void *right, void *user_data) {
+  const FaustusFigure *first  = *(const FaustusFigure *const *)left;
+  const FaustusFigure *second = *(const FaustusFigure *const *)right;
+
+  (void)user_data;
+
+  if (nexus_uint128_compare(first->virtual_account, second->virtual_account)) {
+    return 0;
+  }
+
+  return f_id_precedes(first->virtual_account, second->virtual_account) ? -1 : 1;
+}
+
+FaustusFault faustus_waterfall_leftovers(const FaustusRules *rules, const FaustusPeriodFigures *figures, FaustusMove *out_moves, uint32 capacity,
+                                         uint32 *out_count) {
+  NexusUUID             unassigned = faustus_ledger_unassigned_id();
+  const FaustusFigure **order;
+  NexusDataArena        arena;
+  NexusDataArray        view;
+  FaustusFault          fault = FF_NONE;
+  uint32                count = 0u;
+  uint32                index;
+
+  nexus_data_arena_initialize(&arena);
+  order = (const FaustusFigure **)nexus_data_arena_allocate(&arena, ((uint_large)figures->account_count + 1u) * NEXUS_SIZEOF(*order));
+
+  for (index = 0u; index < figures->account_count; index++) {
+    order[index] = &figures->accounts[index];
+  }
+
+  if (figures->account_count > 1u) {
+    view = nexus_data_array_view_create((void *)order, NEXUS_SIZEOF(*order), figures->account_count);
+    nexus_data_array_sort(&view, f_waterfall_figure_compare, NULL);
+  }
+
+  for (index = 0u; fault == FF_NONE && index < figures->account_count; index++) {
+    const FaustusFigure *account = order[index];
+    NexusUUID            moved_to;
+    FaustusLeftover      rule = faustus_waterfall_leftover(rules, account->virtual_account, &moved_to);
+    FaustusAmount        gap;
+
+    if (rule == FL_KEEP) {
+      continue;
+    }
+
+    gap = f_waterfall_clamp(f_waterfall_plus(nexus_int128_from_int64(account->unspent), account->carried));
+
+    if (gap == INT64_MIN_VAL) {
+      fault = FF_OVERFLOW;
+    } else if (gap != 0) {
+      if (count < capacity) {
+        NexusUUID receiver = rule == FL_MOVE ? moved_to : unassigned;
+
+        out_moves[count].from   = gap > 0 ? account->virtual_account : receiver;
+        out_moves[count].to     = gap > 0 ? receiver : account->virtual_account;
+        out_moves[count].amount = gap > 0 ? gap : -gap;
+      }
+
+      count++;
+    }
+  }
+
+  nexus_data_arena_release(&arena);
+
+  if (fault != FF_NONE) {
+    return fault;
+  }
+
+  *out_count = count;
+
+  return count > capacity ? FF_CAPACITY : FF_NONE;
+}
+
+/* What an account holds for a target or bills: without this period's spending, division and own moves, leftover moves made. */
+static FaustusAmount f_waterfall_balance(const FaustusPeriodFigures *figures, NexusUUID virtual_account, const FaustusMove *pending, uint32 count) {
+  NexusInt128 balance = nexus_int128_from_int64(0);
+  uint32      index;
+
+  for (index = 0u; index < figures->account_count; index++) {
+    const FaustusFigure *account = &figures->accounts[index];
+
+    if (nexus_uint128_compare(account->virtual_account, virtual_account)) {
+      balance = f_waterfall_plus(balance, account->before_spending);
+      balance = f_waterfall_plus(balance, -account->divided);
+      balance = f_waterfall_plus(balance, -account->moved);
+    }
+  }
+
+  for (index = 0u; index < count; index++) {
+    if (nexus_uint128_compare(pending[index].from, virtual_account)) {
+      balance = f_waterfall_plus(balance, -pending[index].amount);
+    }
+
+    if (nexus_uint128_compare(pending[index].to, virtual_account)) {
+      balance = f_waterfall_plus(balance, pending[index].amount);
+    }
+  }
+
+  return f_waterfall_clamp(balance);
+}
+
+static int32 f_waterfall_bill_compare(const void *left, const void *right, void *user_data) {
+  const FaustusBill *first  = *(const FaustusBill *const *)left;
+  const FaustusBill *second = *(const FaustusBill *const *)right;
+
+  (void)user_data;
+
+  if (first->due != second->due) {
+    return first->due < second->due ? -1 : 1;
+  }
+
+  /* The one asked over fewer periods first; equal ones ask the same either way round. */
+  if (first->periods != second->periods) {
+    return first->periods < second->periods ? -1 : 1;
+  }
+
+  if (first->amount == second->amount) {
+    return 0;
+  }
+
+  return first->amount < second->amount ? -1 : 1;
+}
+
+/* What the period's bills of an account ask: the money there goes to the earliest first. */
+static FaustusAmount f_waterfall_bills_need(NexusDataArena *arena, const FaustusPeriodFigures *figures, NexusUUID virtual_account,
+                                            FaustusAmount balance) {
+  const FaustusBill **order = (const FaustusBill **)nexus_data_arena_allocate(arena, ((uint_large)figures->bill_count + 1u) * NEXUS_SIZEOF(*order));
+  FaustusAmount       money = balance > 0 ? balance : 0;
+  NexusInt128         need  = nexus_int128_from_int64(0);
+  NexusDataArray      view;
+  uint32              count = 0u;
+  uint32              index;
+
+  for (index = 0u; index < figures->bill_count; index++) {
+    if (nexus_uint128_compare(figures->bills[index].virtual_account, virtual_account) && figures->bills[index].amount > 0) {
+      order[count] = &figures->bills[index];
+      count++;
+    }
+  }
+
+  if (count > 1u) {
+    view = nexus_data_array_view_create((void *)order, NEXUS_SIZEOF(*order), count);
+    nexus_data_array_sort(&view, f_waterfall_bill_compare, NULL);
+  }
+
+  for (index = 0u; index < count; index++) {
+    FaustusAmount covered = money < order[index]->amount ? money : order[index]->amount;
+
+    money -= covered;
+    need = f_waterfall_plus(need, f_waterfall_spread(order[index]->amount - covered, order[index]->periods));
+  }
+
+  return f_waterfall_clamp(need);
+}
+
+/*
+What a bucket that fills to a need has to see given to its account this period;
+FAUSTUS_UNCAPPED for the other kinds. `short_of` is what its date lacks in all.
+*/
+static FaustusFault f_waterfall_need(NexusDataArena *arena, const FaustusRules *rules, const FaustusPeriodFigures *figures,
+                                     const FaustusBucket *bucket, const FaustusMove *pending, uint32 pending_count, FaustusAmount *out_need,
+                                     FaustusAmount *out_short_of) {
+  const FaustusTarget *target;
+  FaustusAmount        balance;
+  FaustusAmount        missing;
+  FaustusFault         fault;
+  uint32               periods = 1u;
+
+  *out_need     = FAUSTUS_UNCAPPED;
+  *out_short_of = 0;
+
+  if (bucket->kind != FBK_FILL && bucket->kind != FBK_BY_DATE && bucket->kind != FBK_BILLS) {
+    return FF_NONE;
+  }
+
+  balance = f_waterfall_balance(figures, bucket->virtual_account, pending, pending_count);
+
+  if (bucket->kind == FBK_BILLS) {
+    *out_need = f_waterfall_bills_need(arena, figures, bucket->virtual_account, balance);
+
+    return FF_NONE;
+  }
+
+  if (!f_waterfall_target_is_set(rules, bucket)) {
+    return FF_TARGET_MISSING;
+  }
+
+  target  = f_waterfall_target_find(rules, bucket->virtual_account);
+  missing = f_waterfall_clamp(f_waterfall_plus(nexus_int128_from_int64(target->amount), balance == INT64_MIN_VAL ? INT64_MAX_VAL : -balance));
+  missing = missing > 0 ? missing : 0;
+
+  if (bucket->kind == FBK_FILL) {
+    *out_need = missing;
+
+    return FF_NONE;
+  }
+
+  fault = faustus_period_until(rules->periods, rules->period_count, figures->period, target->by, &periods);
+
+  *out_need     = f_waterfall_spread(missing, periods);
+  *out_short_of = periods == 1u ? missing : 0;
+
   return fault;
 }
 
@@ -303,7 +687,13 @@ FaustusFault faustus_waterfall_divide(const FaustusRules *rules, const FaustusPe
   FaustusSlot   *slots;
   FaustusAmount *wanted;
   FaustusAmount *shares;
+  FaustusAmount *need;
+  FaustusAmount *short_of;
   FaustusPart   *parts;
+  FaustusMove   *pending;
+  NexusInt128    money;
+
+  uint32 pending_count = 0u;
 
   uint32 index;
   uint32 at;
@@ -313,19 +703,39 @@ FaustusFault faustus_waterfall_divide(const FaustusRules *rules, const FaustusPe
     return fault;
   }
 
-  if ((figures->returned > 0 && figures->income > INT64_MAX_VAL - figures->returned) ||
-      (figures->returned < 0 && figures->income < INT64_MIN_VAL - figures->returned)) {
-    return FF_OVERFLOW;
+  nexus_data_arena_initialize(&arena);
+  pending = (FaustusMove *)nexus_data_arena_allocate(&arena, ((uint_large)figures->account_count + 1u) * NEXUS_SIZEOF(*pending));
+  fault   = faustus_waterfall_leftovers(rules, figures, pending, figures->account_count, &pending_count);
+
+  money = f_waterfall_plus(nexus_int128_from_int64(figures->income), figures->returned);
+
+  /* What returns and is not recorded yet is there to divide. */
+  for (index = 0u; fault == FF_NONE && index < pending_count; index++) {
+    if (nexus_uint128_compare(pending[index].to, faustus_ledger_unassigned_id())) {
+      money = f_waterfall_plus(money, pending[index].amount);
+    } else if (nexus_uint128_compare(pending[index].from, faustus_ledger_unassigned_id())) {
+      money = f_waterfall_plus(money, -pending[index].amount);
+    }
   }
 
-  pool = figures->income + figures->returned;
+  if (fault == FF_NONE && !nexus_int128_to_int64(money, &pool)) {
+    fault = FF_OVERFLOW;
+  }
+
+  if (fault != FF_NONE) {
+    nexus_data_arena_release(&arena);
+
+    return fault;
+  }
+
   pool = pool > 0 ? pool : 0;
 
-  nexus_data_arena_initialize(&arena);
-  slots  = (FaustusSlot *)nexus_data_arena_allocate(&arena, room * NEXUS_SIZEOF(*slots));
-  wanted = (FaustusAmount *)nexus_data_arena_allocate(&arena, room * NEXUS_SIZEOF(*wanted));
-  shares = (FaustusAmount *)nexus_data_arena_allocate(&arena, room * NEXUS_SIZEOF(*shares));
-  parts  = (FaustusPart *)nexus_data_arena_allocate(&arena, room * NEXUS_SIZEOF(*parts));
+  slots    = (FaustusSlot *)nexus_data_arena_allocate(&arena, room * NEXUS_SIZEOF(*slots));
+  wanted   = (FaustusAmount *)nexus_data_arena_allocate(&arena, room * NEXUS_SIZEOF(*wanted));
+  shares   = (FaustusAmount *)nexus_data_arena_allocate(&arena, room * NEXUS_SIZEOF(*shares));
+  need     = (FaustusAmount *)nexus_data_arena_allocate(&arena, room * NEXUS_SIZEOF(*need));
+  short_of = (FaustusAmount *)nexus_data_arena_allocate(&arena, room * NEXUS_SIZEOF(*short_of));
+  parts    = (FaustusPart *)nexus_data_arena_allocate(&arena, room * NEXUS_SIZEOF(*parts));
 
   for (index = 0u; index < rules->bucket_count; index++) {
     const FaustusBucket *bucket = &rules->buckets[index];
@@ -341,12 +751,41 @@ FaustusFault faustus_waterfall_divide(const FaustusRules *rules, const FaustusPe
     out_shares[index].asked           = 0;
     out_shares[index].given           = 0;
     out_shares[index].flags           = 0u;
-    wanted[index]                     = bucket->minimum;
+  }
+
+  for (index = 0u; fault == FF_NONE && index < rules->bucket_count; index++) {
+    fault = f_waterfall_need(&arena, rules, figures, &rules->buckets[index], pending, pending_count, &need[index], &short_of[index]);
+  }
+
+  if (fault != FF_NONE) {
+    nexus_data_arena_release(&arena);
+
+    return fault;
   }
 
   if (rules->bucket_count > 1u) {
     order = nexus_data_array_view_create(slots, NEXUS_SIZEOF(*slots), rules->bucket_count);
     nexus_data_array_sort(&order, f_waterfall_slot_compare, NULL);
+  }
+
+  /* A minimum is reserved only as far as a bucket's need goes. */
+  for (at = 0u; at < rules->bucket_count; at++) {
+    const FaustusBucket *bucket  = &rules->buckets[slots[at].index];
+    FaustusAmount        minimum = f_waterfall_own_amount(rules, figures->period, bucket, bucket->minimum);
+
+    if (need[slots[at].index] != FAUSTUS_UNCAPPED) {
+      FaustusAmount left = need[slots[at].index];
+
+      for (index = 0u; index < at; index++) {
+        if (nexus_uint128_compare(out_shares[slots[index].index].virtual_account, bucket->virtual_account)) {
+          left -= wanted[slots[index].index] < left ? wanted[slots[index].index] : left;
+        }
+      }
+
+      minimum = minimum < left ? minimum : left;
+    }
+
+    wanted[slots[at].index] = minimum;
   }
 
   /* The minimums, in the order the waterfall fills. */
@@ -357,7 +796,22 @@ FaustusFault faustus_waterfall_divide(const FaustusRules *rules, const FaustusPe
 
   for (at = 0u; at < rules->bucket_count; at += size) {
     size = f_waterfall_group_get(slots, rules->bucket_count, at, FALSE);
-    f_waterfall_layer_divide(rules, slots + at, size, income, &pool, wanted, parts, shares, out_shares);
+    f_waterfall_layer_divide(rules, figures->period, slots + at, size, income, &pool, need, wanted, parts, shares, out_shares);
+  }
+
+  /* A date whose last period this is, and whose account gets less than it lacks. */
+  for (index = 0u; index < rules->bucket_count; index++) {
+    NexusInt128 given = nexus_int128_from_int64(0);
+
+    for (at = 0u; at < rules->bucket_count; at++) {
+      if (nexus_uint128_compare(out_shares[at].virtual_account, out_shares[index].virtual_account)) {
+        given = f_waterfall_plus(given, out_shares[at].given);
+      }
+    }
+
+    if (f_waterfall_clamp(given) < short_of[index]) {
+      out_shares[index].flags |= FAUSTUS_SHARE_DATE_UNMET;
+    }
   }
 
   nexus_data_arena_release(&arena);
