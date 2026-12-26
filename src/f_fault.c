@@ -33,6 +33,7 @@ const char *faustus_fault_describe(FaustusFault fault) {
       "A category cannot be under itself.",
       "Income and spending categories are separate: one is under a category like itself.",
       "Money goes from one place to another, not to where it already is.",
+      "A bucket's amount and minimum are not below zero.",
   };
 
   NEXUS_PROGRAM_PRECONDITION_ALWAYS(fault < FF_COUNT, "faustus: not a fault");
