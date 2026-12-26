@@ -46,8 +46,7 @@ static int64 f_period_divide_down(int64 dividend, int64 divisor) {
   return (dividend / divisor) - (dividend % divisor < 0 ? 1 : 0);
 }
 
-/* The day of occurrence `number`; FALSE outside the calendar. */
-static boolean f_period_occurrence(const FaustusRhythm *rhythm, int64 number, FaustusDay *out_day) {
+boolean f_period_occurrence(const FaustusRhythm *rhythm, int64 number, FaustusDay *out_day) {
   int64         step = f_period_step_days(rhythm);
   NexusDateTime start;
   NexusDateTime date;
@@ -75,8 +74,7 @@ static boolean f_period_occurrence(const FaustusRhythm *rhythm, int64 number, Fa
   return TRUE;
 }
 
-/* The number of the last occurrence on or before a day; FALSE outside the calendar. */
-static boolean f_period_number(const FaustusRhythm *rhythm, FaustusDay day, int64 *out_number) {
+boolean f_period_number(const FaustusRhythm *rhythm, FaustusDay day, int64 *out_number) {
   int64         step = f_period_step_days(rhythm);
   int64         months;
   int64         number;
