@@ -48,6 +48,7 @@ const char *faustus_fault_describe(FaustusFault fault) {
       "That transaction does not pay this schedule: another account, currency or direction.",
       "The transaction does not hold that much beside what it already settles.",
       "That is more than is held.",
+      "A card and the account that pays it are both divided among virtual accounts.",
   };
 
   NEXUS_PROGRAM_PRECONDITION_ALWAYS(fault < FF_COUNT, "faustus: not a fault");
