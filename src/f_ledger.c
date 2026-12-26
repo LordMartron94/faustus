@@ -121,6 +121,10 @@ static FaustusFault f_ledger_line_check(const FaustusChart *chart, const Faustus
     return FF_DAY_MISPLACED;
   }
 
+  if ((line->flags & FAUSTUS_LINE_ESTIMATED) != 0u && (line->account_kind != FAK_MONEY || line->moved != FAUSTUS_DAY_NONE)) {
+    return FF_ESTIMATE_MISPLACED;
+  }
+
   return FF_NONE;
 }
 
@@ -193,6 +197,32 @@ FaustusFault faustus_ledger_category_check(const FaustusChart *chart, NexusUUID 
   return FF_NONE;
 }
 
+/* The account a purchase went through is a money account that pays none of it. */
+static FaustusFault f_ledger_via_check(const FaustusChart *chart, const FaustusTransaction *transaction, uint32 *out_index) {
+  const FaustusAccount *via;
+  uint32                index;
+
+  if (nexus_identity_uuid_is_nil(transaction->via)) {
+    return FF_NONE;
+  }
+
+  via = f_ledger_account_find(chart, transaction->via);
+
+  if (via == NULL || via->kind != FAK_MONEY) {
+    return FF_ACCOUNT_UNKNOWN;
+  }
+
+  for (index = 0u; index < transaction->line_count; index++) {
+    if (nexus_uint128_compare(transaction->lines[index].account, transaction->via)) {
+      *out_index = index;
+
+      return FF_VIA_PAYS;
+    }
+  }
+
+  return FF_NONE;
+}
+
 FaustusFault faustus_ledger_transaction_check(const FaustusChart *chart, const FaustusTransaction *transaction, uint32 *out_line) {
   FaustusFault fault = FF_NONE;
   uint32       index = transaction->line_count;
@@ -214,6 +244,10 @@ FaustusFault faustus_ledger_transaction_check(const FaustusChart *chart, const F
   }
 
   /* Every line is sound; what is left is what they say together. */
+  if (fault == FF_NONE) {
+    fault = f_ledger_via_check(chart, transaction, &index);
+  }
+
   if (fault == FF_NONE && !f_ledger_is_balanced(transaction)) {
     fault = FF_UNBALANCED;
     index = transaction->line_count;
@@ -250,6 +284,8 @@ static boolean f_ledger_is_unchanged(const FaustusTransaction *before, const Fau
     boolean is_unchecked = (old->flags & FAUSTUS_LINE_CHECKED) == 0u;
     boolean is_ticked    = is_ticking && is_unchecked && old->moved == FAUSTUS_DAY_NONE;
     uint32  line_marks   = is_ticking ? (FAUSTUS_LINE_CHECKED & ~old->flags) : 0u;
+    /* Money that has moved is no estimate any more. */
+    uint32 line_flags = is_ticked && line->moved != FAUSTUS_DAY_NONE ? old->flags & ~FAUSTUS_LINE_ESTIMATED : old->flags;
 
     boolean is_same_names = nexus_uint128_compare(old->account, line->account) &&
                             nexus_uint128_compare(old->virtual_account, line->virtual_account) &&
@@ -257,7 +293,7 @@ static boolean f_ledger_is_unchanged(const FaustusTransaction *before, const Fau
     boolean is_same_figures =
         old->amount == line->amount && old->quantity == line->quantity && old->currency == line->currency && old->account_kind == line->account_kind;
 
-    if (!is_same_names || !is_same_figures || (line->flags & ~line_marks) != old->flags || (!is_ticked && old->moved != line->moved)) {
+    if (!is_same_names || !is_same_figures || (line->flags & ~line_marks) != line_flags || (!is_ticked && old->moved != line->moved)) {
       return FALSE;
     }
   }
@@ -265,7 +301,10 @@ static boolean f_ledger_is_unchanged(const FaustusTransaction *before, const Fau
   return TRUE;
 }
 
-/* How many lines of a transaction are the same entry as `like`: the same money on the same accounts. */
+/*
+How many lines of a transaction are the same entry as `like`: the same money on
+the same accounts. An estimate is the same entry whatever it turns out to be.
+*/
 static uint32 f_ledger_entry_count(const FaustusTransaction *transaction, const FaustusLine *like) {
   uint32 count = 0u;
   uint32 index;
@@ -274,7 +313,8 @@ static uint32 f_ledger_entry_count(const FaustusTransaction *transaction, const 
     const FaustusLine *line = &transaction->lines[index];
 
     if (nexus_uint128_compare(line->account, like->account) && nexus_uint128_compare(line->virtual_account, like->virtual_account) &&
-        line->amount == like->amount && line->quantity == like->quantity && line->currency == like->currency) {
+        (line->amount == like->amount || (line->flags & FAUSTUS_LINE_ESTIMATED) != 0u) && line->quantity == like->quantity &&
+        line->currency == like->currency) {
       count++;
     }
   }
@@ -317,6 +357,12 @@ FaustusFault faustus_ledger_change_check(const FaustusChart *chart, const Faustu
   }
 
   index = after->line_count;
+
+  if (fault == FF_NONE && (before == NULL || !nexus_uint128_compare(before->via, after->via))) {
+    const FaustusAccount *via = f_ledger_account_find(chart, after->via);
+
+    fault = via != NULL && via->closed ? FF_ACCOUNT_CLOSED : FF_NONE;
+  }
 
   if (fault == FF_NONE) {
     for (index = 0u; index < after->line_count; index++) {
@@ -633,6 +679,7 @@ uint32 faustus_ledger_moved_mark(const FaustusTransaction *transaction, NexusUUI
     if ((transaction->flags & FAUSTUS_TRANSACTION_VOID) == 0u && line->account_kind == FAK_MONEY && line->moved == FAUSTUS_DAY_NONE &&
         (is_any || nexus_uint128_compare(line->account, account))) {
       line->moved = day;
+      line->flags &= ~FAUSTUS_LINE_ESTIMATED;
       marked++;
     }
   }
@@ -777,7 +824,14 @@ FaustusFault faustus_ledger_refund_lines(const FaustusTransaction *purchase, con
   }
 
   if (!nexus_identity_uuid_is_nil(purchase->refunds)) {
-    return FF_NOT_A_PURCHASE;
+    return FF_NOT_PURCHASE;
+  }
+
+  /* What is corrected when it is debited could then be less than was returned. */
+  for (index = 0u; index < purchase->line_count; index++) {
+    if ((purchase->lines[index].flags & FAUSTUS_LINE_ESTIMATED) != 0u) {
+      return FF_STILL_ESTIMATED;
+    }
   }
 
   nexus_data_arena_initialize(&arena);
@@ -798,7 +852,7 @@ FaustusFault faustus_ledger_refund_lines(const FaustusTransaction *purchase, con
 
     if (line->currency != currency || (!is_world && line->account_kind != FAK_MONEY) || (is_world && line->amount < 0) ||
         (!is_world && line->amount > 0)) {
-      fault = FF_NOT_A_PURCHASE;
+      fault = FF_NOT_PURCHASE;
     } else if (is_world) {
       f_ledger_total_add(&spent, line->amount);
     } else {
@@ -820,7 +874,7 @@ FaustusFault faustus_ledger_refund_lines(const FaustusTransaction *purchase, con
   }
 
   if (fault == FF_NONE && (spent_on.count == 0u || paid_from.count == 0u || nexus_int128_compare(spent, nexus_int128_from_int64(0)) == 0)) {
-    fault = FF_NOT_A_PURCHASE;
+    fault = FF_NOT_PURCHASE;
   }
 
   /* Less what the refunds before this one returned: `spent` is then what is left. */
@@ -948,7 +1002,7 @@ FaustusFault faustus_ledger_links_check(const FaustusTransaction *transaction, c
   }
 
   if (purchase == NULL) {
-    return FF_NOT_A_PURCHASE;
+    return FF_NOT_PURCHASE;
   }
 
   for (index = 0u; index < transaction->line_count; index++) {
@@ -962,7 +1016,7 @@ FaustusFault faustus_ledger_links_check(const FaustusTransaction *transaction, c
   }
 
   if (amount <= 0) {
-    return FF_NOT_A_PURCHASE;
+    return FF_NOT_PURCHASE;
   }
 
   /* As if it were made now, after the others: only whether it may be is asked. */
@@ -981,4 +1035,144 @@ FaustusFault faustus_ledger_links_check(const FaustusTransaction *transaction, c
   nexus_data_arena_release(&arena);
 
   return fault == FF_CAPACITY ? FF_NONE : fault;
+}
+
+FaustusFault faustus_ledger_estimate_correct(FaustusLine *lines, uint32 line_count, uint32 line_index, FaustusAmount amount) {
+  NexusDataArena arena;
+  NexusInt128    side;
+  FaustusFault   fault;
+  int64          other_amount = 0;
+
+  FaustusLine   *line;
+  FaustusPart   *parts;
+  FaustusAmount *shares;
+  uint32        *others;
+
+  uint32  part_total = 0u;
+  uint32  index;
+  boolean is_out;
+  boolean is_exact;
+
+  NEXUS_PROGRAM_PRECONDITION_ALWAYS(line_index < line_count, "faustus: no such line");
+  line = &lines[line_index];
+
+  if ((line->flags & FAUSTUS_LINE_ESTIMATED) == 0u) {
+    return FF_NOT_ESTIMATED;
+  }
+
+  if (amount == 0) {
+    return FF_AMOUNT_ZERO;
+  }
+
+  is_out = line->amount < 0;
+  NEXUS_PROGRAM_PRECONDITION_ALWAYS((amount < 0) == is_out, "faustus: a correction turns no money round");
+
+  nexus_data_arena_initialize(&arena);
+  parts  = (FaustusPart *)nexus_data_arena_allocate(&arena, (uint_large)line_count * NEXUS_SIZEOF(*parts));
+  shares = (FaustusAmount *)nexus_data_arena_allocate(&arena, (uint_large)line_count * NEXUS_SIZEOF(*shares));
+  others = (uint32 *)nexus_data_arena_allocate(&arena, (uint_large)line_count * NEXUS_SIZEOF(*others));
+  side   = nexus_int128_from_int64(amount);
+
+  /* The other side is split anew over its lines, to add up to what this side now comes to. */
+  for (index = 0u; index < line_count; index++) {
+    const FaustusLine *each = &lines[index];
+
+    if (index == line_index || each->currency != line->currency) {
+      continue;
+    }
+
+    if ((each->amount < 0) == is_out) {
+      is_exact = nexus_int128_add(side, nexus_int128_from_int64(each->amount), &side);
+      NEXUS_PROGRAM_INVARIANT_ALWAYS(is_exact, "faustus: a sum of lines left 128 bits");
+    } else {
+      parts[part_total].id     = each->category;
+      parts[part_total].weight = each->amount < 0 ? (uint64)0u - (uint64)each->amount : (uint64)each->amount;
+      others[part_total]       = index;
+      part_total++;
+    }
+  }
+
+  NEXUS_PROGRAM_PRECONDITION_ALWAYS(part_total > 0u, "faustus: a transaction adds up before it is corrected");
+  is_exact = nexus_int128_negate(side, &side);
+  fault    = is_exact && nexus_int128_to_int64(side, &other_amount) ? faustus_money_apportion(other_amount, parts, part_total, shares) : FF_OVERFLOW;
+
+  if (fault == FF_NONE) {
+    line->amount = amount;
+    line->flags &= ~FAUSTUS_LINE_ESTIMATED;
+
+    for (index = 0u; index < part_total; index++) {
+      lines[others[index]].amount = shares[index];
+    }
+  }
+
+  nexus_data_arena_release(&arena);
+
+  return fault;
+}
+
+FaustusFault faustus_ledger_paying_change(const FaustusChart *chart, const FaustusTransaction *purchase, NexusUUID from, NexusUUID into,
+                                          FaustusTransaction *out_transaction, FaustusLine *out_lines) {
+  const FaustusAccount *destination = f_ledger_account_find(chart, into);
+  boolean               is_spent    = FALSE;
+  boolean               is_payer    = FALSE;
+  boolean               has_left    = FALSE;
+  uint32                index;
+
+  if (nexus_uint128_compare(from, into)) {
+    return FF_SAME_PLACE;
+  }
+
+  if (destination == NULL || destination->kind != FAK_MONEY) {
+    return FF_ACCOUNT_UNKNOWN;
+  }
+
+  for (index = 0u; index < purchase->line_count; index++) {
+    const FaustusLine *line = &purchase->lines[index];
+
+    is_spent = is_spent || (line->account_kind == FAK_OUTSIDE && line->amount > 0);
+
+    if (line->account_kind == FAK_MONEY && nexus_uint128_compare(line->account, from)) {
+      is_payer = TRUE;
+      has_left = has_left || line->moved != FAUSTUS_DAY_NONE;
+    }
+  }
+
+  if (!is_spent) {
+    return FF_NOT_PURCHASE;
+  }
+
+  if (!is_payer) {
+    return FF_ACCOUNT_UNKNOWN;
+  }
+
+  if (has_left) {
+    return FF_MONEY_LEFT;
+  }
+
+  for (index = 0u; index < purchase->line_count; index++) {
+    FaustusLine *line = &out_lines[index];
+
+    *line = purchase->lines[index];
+
+    if (line->account_kind != FAK_MONEY || !nexus_uint128_compare(line->account, from)) {
+      continue;
+    }
+
+    line->account = into;
+
+    if (!destination->counted) {
+      line->virtual_account = nexus_identity_uuid_nil();
+    } else if (nexus_identity_uuid_is_nil(line->virtual_account)) {
+      line->virtual_account = faustus_ledger_unassigned_id();
+    }
+  }
+
+  *out_transaction       = *purchase;
+  out_transaction->lines = out_lines;
+
+  if (nexus_uint128_compare(out_transaction->via, into)) {
+    out_transaction->via = nexus_identity_uuid_nil();
+  }
+
+  return FF_NONE;
 }

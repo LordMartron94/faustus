@@ -159,9 +159,6 @@ static void f_apportion_check(void) {
   F_CHECK(faustus_money_apportion(INT64_MIN_VAL, parts, 2u, shares) == FF_NONE);
   /* 2^63 (2^64 - 2) / (2^64 - 1) leaves a fraction just below a half, the other part one just above: it gets the unit. */
   F_CHECK(shares[0] == INT64_MIN_VAL + 1 && shares[1] == -1);
-
-  parts[1].weight = 2u;
-  F_CHECK(faustus_money_apportion(1, parts, 2u, shares) == FF_OVERFLOW);
 }
 
 static FaustusAccount f_account(NexusUUID id, boolean is_counted) {
@@ -260,9 +257,15 @@ static void f_refund_check(void) {
   F_CHECK(f_refund(&purchase, NULL, 0u, &bank, 2350, &second) == FF_NONE);
   F_CHECK(f_amount(&second, FAK_MONEY, home.unassigned) == 2350);
 
-  F_CHECK(f_refund(&second, NULL, 0u, &bank, 1, &first) == FF_NOT_A_PURCHASE);
+  F_CHECK(f_refund(&second, NULL, 0u, &bank, 1, &first) == FF_NOT_PURCHASE);
   purchase.transaction.flags = FAUSTUS_TRANSACTION_VOID;
   F_CHECK(f_refund(&purchase, NULL, 0u, &bank, 1, &first) == FF_VOID_FINAL);
+
+  /* Nothing is refunded of an amount that is still a guess. */
+  f_split_make(&home, &purchase);
+  purchase.lines[0].moved = FAUSTUS_DAY_NONE;
+  purchase.lines[0].flags = FAUSTUS_LINE_ESTIMATED;
+  F_CHECK(f_refund(&purchase, NULL, 0u, &bank, 1, &first) == FF_STILL_ESTIMATED);
 
   /* Sums past 64 bits are refused, not wrapped. */
   f_split_make(&home, &purchase);
@@ -276,7 +279,7 @@ static void f_refund_check(void) {
   /* Money moved between own accounts was not spent. */
   purchase.lines[1]          = faustus_ledger_line_money(home.card, home.groceries, home.euro, 2350, F_TODAY);
   purchase.transaction.flags = 0u;
-  F_CHECK(f_refund(&purchase, NULL, 0u, &bank, 1, &first) == FF_NOT_A_PURCHASE);
+  F_CHECK(f_refund(&purchase, NULL, 0u, &bank, 1, &first) == FF_NOT_PURCHASE);
 }
 
 /* What the stored books must keep about the links between transactions. */
@@ -296,7 +299,7 @@ static void f_links_check(void) {
   linked[0] = purchase.transaction;
   linked[1] = second.transaction;
   F_CHECK(faustus_ledger_links_check(&first.transaction, linked, 2u) == FF_NONE);
-  F_CHECK(faustus_ledger_links_check(&first.transaction, NULL, 0u) == FF_NOT_A_PURCHASE);
+  F_CHECK(faustus_ledger_links_check(&first.transaction, NULL, 0u) == FF_NOT_PURCHASE);
 
   linked[0].flags = FAUSTUS_TRANSACTION_VOID;
   F_CHECK(faustus_ledger_links_check(&first.transaction, linked, 2u) == FF_VOID_FINAL);

@@ -125,17 +125,22 @@ typedef enum FaustusFault {
   FF_PERCENTAGE_OVER,    /* a layer's percentages exceed 100 */
   FF_TARGET_MISSING,     /* a bucket that fills to a target its account lacks */
   FF_RHYTHM_INVALID,
-  FF_OVERFLOW,          /* a figure does not fit 64 bits */
-  FF_CAPACITY,          /* the output array is too small; the count says what it needs */
-  FF_CURRENCY_NOT_HELD, /* a line in a currency its account does not hold */
-  FF_CATEGORY_LOOP,     /* a category under itself */
-  FF_CATEGORY_INCOME,   /* income under spending, or spending under income */
-  FF_SAME_PLACE,        /* money moved or transferred to where it already is */
-  FF_REFUNDED,          /* a purchase with a refund that counts is not voided or changed */
-  FF_REFUND_FIXED,      /* a refund is voided, never rewritten */
-  FF_NOT_A_PURCHASE,    /* only spending from a money account is refunded */
-  FF_REFUND_OVER,       /* the refunds of a purchase would pass what was paid */
-  FF_CORRECTS_LIVE,     /* a correction of a transaction that is missing or still counts */
+  FF_OVERFLOW,           /* a figure does not fit 64 bits */
+  FF_CAPACITY,           /* the output array is too small; the count says what it needs */
+  FF_CURRENCY_NOT_HELD,  /* a line in a currency its account does not hold */
+  FF_CATEGORY_LOOP,      /* a category under itself */
+  FF_CATEGORY_INCOME,    /* income under spending, or spending under income */
+  FF_SAME_PLACE,         /* money moved or transferred to where it already is */
+  FF_VIA_PAYS,           /* a purchase through an account that also pays it */
+  FF_NOT_ESTIMATED,      /* an amount corrected that was no estimate */
+  FF_ESTIMATE_MISPLACED, /* an estimate that is not money still to leave or arrive */
+  FF_MONEY_LEFT,         /* another paying account after the money has left */
+  FF_NOT_PURCHASE,       /* a refund or a paying account of what is no purchase */
+  FF_REFUNDED,           /* a purchase with a refund that counts is not voided or changed */
+  FF_REFUND_FIXED,       /* a refund is voided, never rewritten */
+  FF_REFUND_OVER,        /* the refunds of a purchase would pass what was paid */
+  FF_STILL_ESTIMATED,    /* a refund of a purchase whose amount is still a guess */
+  FF_CORRECTS_LIVE,      /* a correction of a transaction that is missing or still counts */
 
   FF_COUNT
 } FaustusFault;
@@ -315,7 +320,7 @@ typedef struct FaustusChart {
 
 /* A line's flags. */
 #define FAUSTUS_LINE_CHECKED   ((uint32)1u) /* covered by a balance check that matched */
-#define FAUSTUS_LINE_ESTIMATED ((uint32)2u) /* a foreign purchase's amount before it is debited */
+#define FAUSTUS_LINE_ESTIMATED ((uint32)2u) /* money that has not moved, whose amount is a guess until it does */
 
 /*
 Summary: one part of a transaction: an amount on an account.
@@ -358,7 +363,7 @@ Summary: one event in the ledger.
 Fields:
   party     the other side; may be nil
   via       the money account a purchase went through without changing its
-            balance, such as PayPal; else nil
+            balance, such as PayPal; no line is on it; else nil
   refunds   the purchase this one refunds; else nil
   corrects  the void transaction this one replaces; else nil
   day       the day it happened: the bought date of a purchase
@@ -490,7 +495,8 @@ Summary: faustus_ledger_transaction_check says whether a transaction, as it
   stands, keeps the ledger's rules.
 Description:
   The rules: at least two lines; the lines of each currency add up to zero; every
-  account, virtual account and category is in the chart;
+  account, virtual account and category is in the chart; via is a money account
+  that no line is on; only a money line that has not moved is estimated;
   every line on a counted money account names exactly one virtual account and no
   other line does; category, quantity and moved day only where FaustusLine
   allows them. Because of these, the virtual accounts always add up to the money
@@ -510,7 +516,7 @@ Summary: faustus_ledger_change_check says whether the ledger may be written so:
 Description:
   Everything faustus_ledger_transaction_check says about `after`, and: nothing
   dated or moved after today; no new line on a closed account or virtual
-  account; a void transaction does not change; a transaction with a checked line
+  account, and no closed account newly gone through; a void transaction does not change; a transaction with a checked line
   may only be voided, have lines marked checked, or have the moved day of an
   unchecked line set. A transaction is never deleted, so there is no such change.
 Params:
@@ -548,7 +554,7 @@ Description:
   no more than was paid. A void transaction is bound by neither.
 Params: linked  the transaction it corrects or refunds, and the others that name
   that one so; more are passed over. May be NULL when linked_count is 0.
-Returns: FF_NONE, FF_CORRECTS_LIVE, FF_NOT_A_PURCHASE, FF_VOID_FINAL,
+Returns: FF_NONE, FF_CORRECTS_LIVE, FF_NOT_PURCHASE, FF_VOID_FINAL,
   FF_REFUND_OVER or FF_OVERFLOW.
 */
 extern FaustusFault faustus_ledger_links_check(const FaustusTransaction *transaction, const FaustusTransaction *linked, uint32 linked_count);
@@ -585,10 +591,32 @@ Description:
   Sets lines[line_index] to amount and rescales the lines on the other side in
   proportion (faustus_money_apportion, ties by category), so the transaction
   still adds up, and clears FAUSTUS_LINE_ESTIMATED.
-Params: lines  in and out; changed in place only on success
-Errors: an index out of range is a programmer error (asserts).
+Params:
+  lines   in and out; changed in place only on success
+  amount  what was debited or credited, with the sign the line has
+Returns: FF_NONE, FF_NOT_ESTIMATED, FF_AMOUNT_ZERO or FF_OVERFLOW.
+Errors: an index out of range or a sign turned round is a programmer error
+  (asserts).
 */
 extern FaustusFault faustus_ledger_estimate_correct(FaustusLine *lines, uint32 line_count, uint32 line_index, FaustusAmount amount);
+
+/*
+Summary: faustus_ledger_paying_change gives a purchase paid from another money
+  account, which it may be until the money has left.
+Description:
+  The lines on `from` move to `into`. A counted `into` keeps their virtual
+  account, or takes them under Unassigned when they had none; on one that is not
+  counted they have none. A purchase that went through `into` no longer goes
+  through any. The result is for the `after` of faustus_ledger_change_check,
+  which says whether `into` takes it.
+Params:
+  out_transaction  out; the purchase with out_lines as its lines
+  out_lines        out; purchase->line_count lines
+Returns: FF_NONE, FF_SAME_PLACE, FF_ACCOUNT_UNKNOWN, FF_NOT_PURCHASE (nothing
+  is spent in it) or FF_MONEY_LEFT.
+*/
+extern FaustusFault faustus_ledger_paying_change(const FaustusChart *chart, const FaustusTransaction *purchase, NexusUUID from, NexusUUID into,
+                                                 FaustusTransaction *out_transaction, FaustusLine *out_lines);
 
 /*
 Summary: faustus_ledger_refund_lines gives the lines that return `amount` of a
@@ -608,9 +636,9 @@ Params:
   moved       the day it arrived; FAUSTUS_DAY_NONE while it has not
   out_lines   out; up to capacity lines
   out_count   out; how many there are, or are needed
-Returns: FF_NONE, FF_VOID_FINAL, FF_NOT_A_PURCHASE (no spending from money in
-  one currency, or a refund itself), FF_REFUND_OVER, FF_CAPACITY or
-  FF_OVERFLOW.
+Returns: FF_NONE, FF_VOID_FINAL, FF_NOT_PURCHASE (no spending from money in
+  one currency, or a refund itself), FF_STILL_ESTIMATED, FF_REFUND_OVER,
+  FF_CAPACITY or FF_OVERFLOW.
 Errors: an amount of zero or less is a programmer error (asserts).
 */
 extern FaustusFault faustus_ledger_refund_lines(const FaustusTransaction *purchase, const FaustusTransaction *linked, uint32 linked_count,
@@ -762,6 +790,7 @@ Summary: faustus_ledger_moved_mark gives a transaction's lines with its money
   none.
 Params:
   account    only this money account's; nil: every one
+  An estimate ticked off stands as it is (faustus_ledger_estimate_correct first).
   out_lines  out; transaction->line_count lines, for the `after` of a change
 Returns: how many it newly marked; 0: nothing to write.
 */
