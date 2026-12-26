@@ -50,6 +50,8 @@ const char *faustus_fault_describe(FaustusFault fault) {
       "That is more than is held.",
       "The account leftovers move to must keep its own.",
       "A card and the account that pays it are both divided among virtual accounts.",
+      "That is more than is owed.",
+      "No payment falls in time to repay it by that day.",
   };
 
   NEXUS_PROGRAM_PRECONDITION_ALWAYS(fault < FF_COUNT, "faustus: not a fault");

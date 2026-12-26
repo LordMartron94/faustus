@@ -243,7 +243,9 @@ FaustusFault faustus_schedule_lines(const FaustusSchedule *schedule, const Faust
 
   out_lines[0] = faustus_ledger_line_money(schedule->account, account->counted ? holder : none, schedule->currency, change, day);
 
-  if (is_transfer) {
+  if (is_transfer && schedule->repays) {
+    out_lines[1] = faustus_ledger_line_other(FAK_DEBT, schedule->to_account, none, schedule->currency, amount);
+  } else if (is_transfer) {
     out_lines[1] = faustus_ledger_line_money(schedule->to_account, receiver->counted ? holder : none, schedule->currency, amount, day);
   } else {
     out_lines[1] = faustus_ledger_line_other(FAK_OUTSIDE, none, schedule->category, schedule->currency, -change);
@@ -264,6 +266,12 @@ FaustusAmount faustus_schedule_paid(const FaustusSchedule *schedule, const Faust
 
   for (index = 0u; index < transaction->line_count; index++) {
     const FaustusLine *line = &transaction->lines[index];
+
+    /* A debt's interest is a line of its own, against the debt: only what repays it counts as received. */
+    if (schedule->repays && line->account_kind == FAK_DEBT && line->currency == schedule->currency && line->amount > 0 &&
+        nexus_uint128_compare(line->account, schedule->to_account)) {
+      received += line->amount;
+    }
 
     if (line->account_kind != FAK_MONEY || line->currency != schedule->currency) {
       continue;
@@ -380,8 +388,8 @@ FaustusFault faustus_schedule_bills(const FaustusCommitment *commitments, uint32
     uint32     found = 0u;
     uint32     index;
 
-    if (schedule->income || !nexus_identity_uuid_is_nil(schedule->to_account) || nexus_identity_uuid_is_nil(schedule->virtual_account) ||
-        nexus_uint128_compare(schedule->virtual_account, faustus_ledger_unassigned_id())) {
+    if (schedule->income || (!nexus_identity_uuid_is_nil(schedule->to_account) && !schedule->repays) ||
+        nexus_identity_uuid_is_nil(schedule->virtual_account) || nexus_uint128_compare(schedule->virtual_account, faustus_ledger_unassigned_id())) {
       continue;
     }
 

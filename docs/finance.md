@@ -344,10 +344,21 @@ keeps is the rule, the limits and the day collected through.
   debts and claims. A holding never valued counts at what was paid.
   `faustus_wealth_held_check` refuses fewer units than none, and
   `faustus_wealth_emergency` gives what of a value counts to live on.
-- **Debts** are accounts whose balance is negative when the owner owes. A payment
-  is money out, the debt up, and interest to the outside world under an expense
-  category; `faustus_debt_split` proposes the split. A write-off is a debt line
-  against `FAK_WRITE_OFF`.
+- **Debts** are accounts whose balance is negative when the owner owes.
+  `faustus_debt_lines` gives the lines of what happens to one: what was owed
+  before the books, borrowing or lending, a payment with its interest share, a
+  charge of interest or a fee, and a write-off against `FAK_WRITE_OFF`. Only
+  interest and fees reach `FAK_OUTSIDE`. `faustus_debt_check` refuses paying
+  more than is owed.
+- **A required payment** is a schedule with `repays` set, so that it is a bill
+  and its second line is on the debt. `faustus_debt_interest_lines` adds the
+  interest share to the lines that settle it.
+- **Projections:** `faustus_debt_split` proposes the split,
+  `faustus_debt_project` gives the debt-free day and total interest (also the
+  "what if", with extra payments that are not saved),
+  `faustus_debt_payment_by` the payment that finishes by a day, and
+  `faustus_debt_order` what an extra amount per period does in an order.
+  Interest runs by the day over a year of 365.
 - **Runway:** `faustus_runway_project` over a scenario the module fills.
 - **Suggestions:** one function per rule, each returning figures and a `state`
   number. The module stores the state of a dismissed one and hides the

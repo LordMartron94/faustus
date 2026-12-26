@@ -149,6 +149,9 @@ typedef enum FaustusFault {
   FF_LEFTOVER_CHAIN,     /* leftovers moved to an account that does not keep its own */
   FF_NOT_COUNTED,        /* a card, or what pays it, outside the virtual accounts */
 
+  FF_DEBT_OVERPAID,  /* more paid than is owed */
+  FF_DEBT_UNPAYABLE, /* no payment finishes the debt by that day */
+
   FF_COUNT
 } FaustusFault;
 
@@ -1320,6 +1323,7 @@ typedef struct FaustusSchedule {
   FaustusWeekendShift shift;
   boolean             estimated;
   boolean             income;
+  boolean             repays; /* to_account is a debt: its payment repays it and is a bill */
 } FaustusSchedule;
 
 /* Summary: a schedule's amount from a day on. It may be ahead. */
@@ -1748,14 +1752,23 @@ Returns: FF_NONE, FF_OVERFLOW, or FF_CURRENCY_UNKNOWN for a missing rate.
 extern FaustusFault faustus_wealth_worth(const FaustusBalances *balances, FaustusDay day, const FaustusValuation *valuations, uint32 valuation_count,
                                          const FaustusRate *rates, uint32 rate_count, FaustusCurrency currency, FaustusWorth *out_worth);
 
-/* Summary: a debt's terms from a day on, as the lender states them. */
+/*
+Summary: a debt's terms from a day on, as the lender states them. Faustus never
+  works out what the lender will charge; it projects from what is typed.
+Fields:
+  rhythm   the payment days; its start is the first of them
+  payment  what is required each time
+  pause    no payments are expected until later terms; interest runs
+  extra_lowers_payment  extra repayment lowers the later payments instead of
+    ending the debt sooner
+*/
 typedef struct FaustusDebtTerms {
   NexusUUID     debt;
   FaustusRhythm rhythm;
   FaustusAmount payment;
   FaustusDay    from;
   uint32        rate_millionths; /* yearly */
-  boolean       pause;           /* no payments expected; interest runs */
+  boolean       pause;
   boolean       extra_lowers_payment;
 } FaustusDebtTerms;
 
@@ -1767,19 +1780,41 @@ typedef struct FaustusExtra {
 } FaustusExtra;
 
 typedef struct FaustusDebtOutlook {
-  FaustusDay    free_on; /* FAUSTUS_DAY_NONE: never */
-  FaustusAmount interest;
+  FaustusDay    free_on;  /* FAUSTUS_DAY_NONE: not within a hundred years */
+  FaustusAmount interest; /* until free_on */
 } FaustusDebtOutlook;
 
-/* Params: owed  above zero */
+/*
+Summary: faustus_debt_project gives when a debt is repaid and what interest it
+  costs on the way.
+Description:
+  Payments fall on the days of the terms in force that are after today. Interest
+  runs by the day (a year of 365) on what is owed, at the rate in force, and is
+  added, rounded half away from zero, at each payment. Extras of another debt
+  are passed over, and so are those of today or before. Nothing is ever assumed
+  forgiven.
+Params:
+  terms  of one debt, in any order; each holds from its `from` to the next
+  owed   above zero
+Returns: FF_NONE or FF_OVERFLOW.
+*/
 extern FaustusFault faustus_debt_project(const FaustusDebtTerms *terms, uint32 term_count, FaustusAmount owed, FaustusDay today,
                                          const FaustusExtra *extras, uint32 extra_count, FaustusDebtOutlook *out_outlook);
 
-/* Summary: the payment per rhythm that finishes by a day. */
+/*
+Summary: faustus_debt_payment_by gives the smallest payment that, in place of
+  every payment of the terms, repays the debt on or before `by`.
+Returns: FF_NONE, FF_OVERFLOW, or FF_DEBT_UNPAYABLE when no payment day comes
+  in time.
+*/
 extern FaustusFault faustus_debt_payment_by(const FaustusDebtTerms *terms, uint32 term_count, FaustusAmount owed, FaustusDay today, FaustusDay by,
                                             FaustusAmount *out_payment);
 
-/* Summary: the proposed interest and repayment of a payment. */
+/*
+Summary: the proposed interest and repayment of a payment: the interest of the
+  days since last_paid, at the rate in force when paid, and never more than the
+  payment. The owner may change it.
+*/
 extern FaustusFault faustus_debt_split(const FaustusDebtTerms *terms, uint32 term_count, FaustusAmount owed, FaustusDay last_paid, FaustusDay paid,
                                        FaustusAmount payment, FaustusAmount *out_interest, FaustusAmount *out_repaid);
 
@@ -1803,10 +1838,76 @@ typedef struct FaustusDebtOwed {
 /*
 Summary: the outlook of every debt when `extra` per budget period goes to them
   in an order.
+Description:
+  The extra goes out on the first day of each period after today, to what is
+  overdue first, and what a repaid debt leaves of it goes to the next. A repaid
+  debt's own payment is not added to the extra.
 Params: out_outlooks  out; debt_count, in the order of debts
 */
 extern FaustusFault faustus_debt_order(const FaustusDebtOwed *debts, uint32 debt_count, FaustusDebtOrder order, FaustusAmount extra,
                                        const FaustusPeriodRule *rules, uint32 rule_count, FaustusDay today, FaustusDebtOutlook *out_outlooks);
+
+/* Summary: what happens to a debt. */
+typedef enum FaustusDebtEventKind {
+  FDV_OPENING,   /* what was owed before the books began */
+  FDV_ADVANCE,   /* the money changes hands: borrowing, or lending */
+  FDV_PAYMENT,   /* paying back, or being paid back, with its interest share */
+  FDV_CHARGE,    /* interest or a fee added to what is owed; below zero takes off */
+  FDV_WRITE_OFF, /* it will not be repaid */
+
+  FDV_COUNT
+} FaustusDebtEventKind;
+
+/*
+Summary: one thing that happens to a debt.
+Fields:
+  account          the money account; nil but for FDV_ADVANCE and FDV_PAYMENT
+  virtual_account  what the money comes from or goes to; nil: Unassigned
+  category         of the interest or fee; may be nil
+  amount           what is borrowed, lent, paid (interest included) or charged
+  interest         FDV_PAYMENT: how much of amount is interest; else 0
+  is_claim         the debt is owed to the owner
+*/
+typedef struct FaustusDebtEvent {
+  NexusUUID debt;
+  NexusUUID account;
+  NexusUUID virtual_account;
+  NexusUUID category;
+
+  FaustusAmount        amount;
+  FaustusAmount        interest;
+  FaustusDay           day;
+  FaustusCurrency      currency;
+  FaustusDebtEventKind kind;
+  boolean              is_claim;
+} FaustusDebtEvent;
+
+/* The most lines of an event, and those an interest share adds. */
+#define FAUSTUS_DEBT_LINES          4u
+#define FAUSTUS_DEBT_INTEREST_LINES 2u
+
+/*
+Summary: faustus_debt_lines gives the ledger lines of an event. Only interest
+  and fees reach the outside world: nothing else is spending or income.
+Returns: FF_NONE, FF_ACCOUNT_UNKNOWN, FF_AMOUNT_ZERO, or FF_DEBT_OVERPAID when
+  the interest is more than the payment.
+*/
+extern FaustusFault faustus_debt_lines(const FaustusDebtEvent *event, const FaustusChart *chart, FaustusLine out_lines[FAUSTUS_DEBT_LINES],
+                                       uint32 *out_count);
+
+/*
+Summary: the two lines that book a payment's interest beside the lines that pay
+  it, such as those of faustus_schedule_lines: the debt takes it on and the world
+  gets it.
+Returns: FF_NONE or FF_AMOUNT_ZERO.
+*/
+extern FaustusFault faustus_debt_interest_lines(const NexusUUID *debt, boolean is_claim, NexusUUID category, FaustusCurrency currency,
+                                                FaustusAmount interest, FaustusLine out_lines[FAUSTUS_DEBT_INTEREST_LINES]);
+
+/* Summary: FF_DEBT_OVERPAID when what is owed has fallen below nothing. */
+static NEXUS_MAYBE_UNUSED FaustusFault faustus_debt_check(FaustusAmount owed) {
+  return owed < 0 ? FF_DEBT_OVERPAID : FF_NONE;
+}
 
 /* ---------------------------------------------------------------------------- */
 /* RUNWAY AND SUGGESTIONS (outline)                                              */
