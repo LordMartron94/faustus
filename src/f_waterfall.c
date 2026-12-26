@@ -978,8 +978,8 @@ static FaustusFault f_waterfall_ahead_pay(NexusDataArena *arena, NexusDataList *
     uint32                 count    = 0u;
     uint32                 each;
 
-    if (schedule->income || !nexus_identity_uuid_is_nil(schedule->to_account) || nexus_identity_uuid_is_nil(schedule->virtual_account) ||
-        nexus_uint128_compare(schedule->virtual_account, faustus_ledger_unassigned_id())) {
+    if (schedule->income || (!nexus_identity_uuid_is_nil(schedule->to_account) && !schedule->repays) ||
+        nexus_identity_uuid_is_nil(schedule->virtual_account) || nexus_uint128_compare(schedule->virtual_account, faustus_ledger_unassigned_id())) {
       continue;
     }
 
