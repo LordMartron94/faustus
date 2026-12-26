@@ -166,7 +166,7 @@ FaustusFault faustus_schedule_check(const FaustusSchedule *schedule) {
   NexusDateTime date;
 
   if (schedule->rhythm.every == 0u || schedule->rhythm.unit >= FRU_COUNT || !nexus_time_date_from_days(schedule->rhythm.start, &date) ||
-      (schedule->end != FAUSTUS_DAY_NONE && schedule->end < schedule->rhythm.start)) {
+      (schedule->end != FAUSTUS_DAY_NONE && schedule->end != FAUSTUS_DAY_NEVER && schedule->end < schedule->rhythm.start)) {
     return FF_RHYTHM_INVALID;
   }
 

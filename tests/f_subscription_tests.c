@@ -161,6 +161,12 @@ static void f_cost_test(void) {
   schedule.end = f_day("2027-03-01");
   f_cost_check(&schedule, "2027-03-02", NULL, 0, 0);
 
+  /* Cancelled before its first payment: it can be followed, and expects nothing. */
+  schedule     = f_schedule(1u, "2027-01-15", 1u, FRU_MONTHS);
+  schedule.end = FAUSTUS_DAY_NEVER;
+  F_CHECK(faustus_schedule_check(&schedule) == FF_NONE);
+  f_cost_check(&schedule, "2027-01-01", NULL, 0, 0);
+
   schedule        = f_schedule(1u, "2027-01-15", 1u, FRU_MONTHS);
   schedule.income = TRUE;
   f_cost_check(&schedule, "2027-01-01", NULL, 0, 0);

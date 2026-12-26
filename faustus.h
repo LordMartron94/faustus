@@ -1178,6 +1178,12 @@ typedef enum FaustusWeekendShift {
 } FaustusWeekendShift;
 
 /*
+As a schedule's end: it was cancelled before its first payment, so the rhythm
+names none. No date has this number.
+*/
+#define FAUSTUS_DAY_NEVER ((FaustusDay)(INT64_MIN_VAL + 1))
+
+/*
 Summary: something that repeats.
 Fields:
   to_account       a transfer's receiving account; else nil
@@ -1187,7 +1193,7 @@ Fields:
                    one or more
   amount           above zero; from account to to_account or the outside
   income           money comes in to account instead; not with a to_account
-  end              the last day the rhythm may name, or FAUSTUS_DAY_NONE
+  end              the last day the rhythm may name, FAUSTUS_DAY_NONE or FAUSTUS_DAY_NEVER
   count            how many times, or 0 for no limit
   estimated        the amount is a guess: a payment of another amount settles it too
 */
