@@ -146,6 +146,7 @@ typedef enum FaustusFault {
   FF_SETTLE_UNFIT,       /* a transaction that does not pay the schedule */
   FF_SETTLE_OVER,        /* more settled than the transaction holds unlinked */
   FF_LEFTOVER_CHAIN,     /* leftovers moved to an account that does not keep its own */
+  FF_NOT_COUNTED,        /* a card, or what pays it, outside the virtual accounts */
 
   FF_COUNT
 } FaustusFault;
@@ -1464,20 +1465,79 @@ typedef struct FaustusSubscription {
 /* Summary: the last day to cancel before the term ends. */
 extern FaustusDay faustus_schedule_cancel_by(const FaustusSubscription *subscription);
 
-/* Summary: a card or pay-later account's rule for being paid off. */
+/* ---------------------------------------------------------------------------- */
+/* CARDS AND PAY-LATER                                                           */
+/* ---------------------------------------------------------------------------- */
+
+/*
+Summary: a card or pay-later account's rule for being paid off, in one currency.
+Description:
+  Both accounts are counted money accounts, so a purchase on the card sets its
+  money aside at once and a collection takes it from the virtual accounts that
+  were spent from.
+Fields:
+  collection  the days it is collected, or filled, on; counted from start
+  level       0: collected afterwards; else filled to this much in advance
+*/
 typedef struct FaustusCardRule {
-  NexusUUID     card;
-  NexusUUID     paying_account;
-  FaustusRhythm collection;
-  FaustusAmount level; /* 0: collected afterwards; else filled to this in advance */
+  NexusUUID       card;
+  NexusUUID       paying_account;
+  FaustusRhythm   collection;
+  FaustusAmount   level;
+  FaustusCurrency currency;
 } FaustusCardRule;
 
 /*
-Summary: the lines of the transfer that pays a card, from the virtual accounts
-  that were spent from.
+Summary: faustus_card_check says whether a rule can be followed.
+Returns: FF_NONE, FF_RHYTHM_INVALID, FF_RULE_AMOUNT for a level below zero,
+  FF_SAME_PLACE, FF_ACCOUNT_UNKNOWN, FF_ACCOUNT_CLOSED, FF_NOT_COUNTED or
+  FF_CURRENCY_NOT_HELD.
 */
-extern FaustusFault faustus_schedule_card_lines(const FaustusCardRule *rule, const FaustusBalances *balances, FaustusCurrency currency,
-                                                FaustusDay day, FaustusLine *out_lines, uint32 capacity, uint32 *out_count);
+extern FaustusFault faustus_card_check(const FaustusCardRule *rule, const FaustusChart *chart);
+
+/*
+Summary: faustus_card_day gives the first day of the rule's collection after a
+  day, none before the rhythm's start.
+Returns: FF_NONE, FF_RHYTHM_INVALID, or FF_OVERFLOW outside the calendar.
+*/
+extern FaustusFault faustus_card_day(const FaustusCardRule *rule, FaustusDay after, FaustusDay *out_day);
+
+/*
+Summary: faustus_card_owed gives what the expected transfer to the card is: what
+  brings its balance up to the level, or 0 when it is there already.
+Params: balances  as of the day of the transfer; what has moved on the card counts
+*/
+extern FaustusAmount faustus_card_owed(const FaustusCardRule *rule, const FaustusBalances *balances);
+
+/*
+Summary: faustus_card_lines gives the lines of the transfer that pays or fills a
+  card, once it is confirmed.
+Description:
+  It takes from the virtual accounts whose share of the card is below zero, each
+  no more than that; a smaller amount is split over them in proportion, and what
+  is beyond them all (filling in advance) comes from Unassigned. Two lines per
+  virtual account, the paying account's first, so no virtual account's total
+  changes.
+Params:
+  amount     above zero, usually faustus_card_owed
+  day        the day the money moved, on both accounts
+  out_lines  out; up to capacity lines
+  out_count  out; how many there are, or are needed
+Returns: FF_NONE or FF_CAPACITY.
+Errors: an amount of zero or less is a programmer error (asserts).
+*/
+extern FaustusFault faustus_card_lines(const FaustusCardRule *rule, const FaustusBalances *balances, FaustusAmount amount, FaustusDay day,
+                                       FaustusLine *out_lines, uint32 capacity, uint32 *out_count);
+
+/*
+Summary: faustus_card_over gives how far a card is past its limit on a day; 0
+  within it or without one. It warns and never blocks.
+Params:
+  limits   dated facts, in any order: each amount holds from its day on. May be
+    NULL when count is 0.
+  balance  what the card stands at, purchases not yet debited included
+*/
+extern FaustusAmount faustus_card_over(const FaustusSingle *limits, uint32 count, FaustusDay day, FaustusAmount balance);
 
 /* ---------------------------------------------------------------------------- */
 /* WEALTH AND DEBTS (outline)                                                    */

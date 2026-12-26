@@ -293,6 +293,24 @@ linked transactions, so a voided one opens its occurrence again.
 The forecast and the runway take the same commitments, as
 `faustus_schedule_bills` does for cover the bills.
 
+## Cards and pay-later
+
+A card is a counted money account, so a purchase on it takes from its virtual
+account at once. A `FaustusCardRule` says which account pays it, on which days,
+and whether it is filled to a level in advance.
+
+```c
+fault = faustus_card_check(&rule, &chart);
+fault = faustus_card_day(&rule, collected_through, &due); /* the expected transfer's day */
+owed  = faustus_card_owed(&rule, balances);               /* and its amount */
+fault = faustus_card_lines(&rule, balances, owed, day, lines, capacity, &count);
+over  = faustus_card_over(limits, limit_count, today, balance); /* a warning only */
+```
+
+The lines move money from the paying account to the card under the virtual
+accounts that were spent from, so none of them changes in total. What the module
+keeps is the rule, the limits and the day collected through.
+
 ## Wealth, debts, runway, suggestions
 
 - **Holdings** are accounts. A line on one carries the money that moved and the
