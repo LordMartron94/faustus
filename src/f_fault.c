@@ -50,6 +50,9 @@ const char *faustus_fault_describe(FaustusFault fault) {
       "That is more than is held.",
       "The account leftovers move to must keep its own.",
       "A card and the account that pays it are both divided among virtual accounts.",
+      "That period is closed.",
+      "A period is closed once it is over.",
+      "A rule changes from the current period or a later one.",
       "That is more than is owed.",
       "No payment falls in time to repay it by that day.",
   };
