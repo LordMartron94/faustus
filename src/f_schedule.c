@@ -8,9 +8,6 @@ settles them. Its days are the rhythm's (f_period.c).
 
 #include "./f_internal.h"
 
-/* An estimated amount, or one the same party asks, may be off by one part in this many. */
-#define FAUSTUS_SCHEDULE_MATCH_PART 4
-
 /* TRUE when the rhythm names the day and the schedule's end and count allow it. */
 static boolean f_schedule_names(const FaustusSchedule *schedule, FaustusDay due) {
   int64      number;

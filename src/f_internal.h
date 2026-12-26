@@ -4,6 +4,9 @@
 
 #include <faustus.h>
 
+/* An estimated amount, or one the same party asks, may be off by one part in this many. */
+#define FAUSTUS_SCHEDULE_MATCH_PART 4
+
 /* A total order of IDs, which breaks ties the same way each time. */
 static NEXUS_MAYBE_UNUSED boolean f_id_precedes(NexusUUID first, NexusUUID second) {
   return first.hi != second.hi ? first.hi < second.hi : first.lo < second.lo;
