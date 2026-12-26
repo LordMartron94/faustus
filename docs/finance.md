@@ -22,7 +22,7 @@ an accumulator, such as `FaustusBalances`, which lives in the caller's arena.
 | Money accounts, holdings, debts | a `FaustusAccount` each |
 | Virtual accounts, categories | a `FaustusVirtualAccount`, a `FaustusCategory` each |
 | Transactions and their lines | `FaustusTransaction`, filled from its rows |
-| Balance checks | nothing: a check is a comparison and a mark on lines |
+| Balance checks | a `FaustusCheck` each: the account, the currency and the day |
 | Rules, targets, schedules, terms, valuations | the matching struct |
 
 The module stores each field of a `FaustusLine` and a `FaustusTransaction` and
@@ -176,14 +176,16 @@ not.
 
 ## Checks
 
-- **Balance check:** build balances as of the check day and compare
-  `faustus_balances_account` with the typed figure. On a match, call
-  `faustus_ledger_check_mark` on each transaction and write those it marked
-  through the change check. On a mismatch the
-  owner may book the difference, an ordinary two-line transaction from
-  Unassigned.
-- **A late entry:** `faustus_ledger_entry_late` says whether a new transaction is
-  dated before an account's last check; the module sets `FAUSTUS_TRANSACTION_LATE`.
+- **Balance check:** build balances as of the check day and ask
+  `faustus_ledger_balance_check` how far the typed figure is from the books. On a
+  difference the owner leaves the account unchecked, or books it:
+  `faustus_ledger_difference_lines` gives an ordinary two-line transaction from
+  Unassigned, which the module marks `FAUSTUS_TRANSACTION_UNEXPLAINED`. Once the
+  figures match, call `faustus_ledger_check_mark` on each transaction and write
+  those it marked through the change check, and keep the `FaustusCheck`.
+- **A late entry:** at every write, `faustus_ledger_change_late` says whether it
+  puts an entry dated before a check onto the checked account; the module then
+  sets `FAUSTUS_TRANSACTION_LATE`.
 - **A likely duplicate:** `faustus_ledger_duplicate_check` against each
   transaction around that day.
 - **The module's `check`** (start, nightly, restore): run
@@ -266,6 +268,8 @@ These are settled by the design and may be overruled.
 - A transaction's kind (expense, transfer, move) is read from its lines, not
   stored.
 - A correction is a void plus a new transaction that names the old one.
+- A move has no entry at the bank, so a balance check neither marks it nor makes
+  it late. An entry dated on the day of a check is not late.
 - A move picks the open money accounts holding the most of the source first; a
   transfer between counted accounts the virtual accounts with the most there.
 - An exchange with no virtual account named is Unassigned's.

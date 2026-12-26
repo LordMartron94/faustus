@@ -263,10 +263,11 @@ FaustusFault faustus_ledger_transaction_check(const FaustusChart *chart, const F
 /*
 TRUE when `after` says what `before` says. With is_ticking, what a checked
 transaction still allows is left out of the comparison: the void mark and line
-check marks put on, and the day of an unchecked line that had none.
+check marks put on, the day of an unchecked line that had none and the late
+mark that day may bring.
 */
 static boolean f_ledger_is_unchanged(const FaustusTransaction *before, const FaustusTransaction *after, boolean is_ticking) {
-  uint32  marks         = is_ticking ? (FAUSTUS_TRANSACTION_VOID & ~before->flags) : 0u;
+  uint32  marks         = is_ticking ? ((FAUSTUS_TRANSACTION_VOID | FAUSTUS_TRANSACTION_LATE) & ~before->flags) : 0u;
   boolean is_same_links = nexus_uint128_compare(before->party, after->party) && nexus_uint128_compare(before->via, after->via) &&
                           nexus_uint128_compare(before->refunds, after->refunds) && nexus_uint128_compare(before->corrects, after->corrects);
   boolean is_same_head  = before->day == after->day && before->period == after->period && before->line_count == after->line_count &&
@@ -1175,4 +1176,107 @@ FaustusFault faustus_ledger_paying_change(const FaustusChart *chart, const Faust
   }
 
   return FF_NONE;
+}
+
+FaustusFault faustus_ledger_balance_check(const FaustusChart *chart, const FaustusBalances *balances, const FaustusCheck *check, FaustusAmount bank,
+                                          FaustusDay today, FaustusAmount *out_difference) {
+  const FaustusAccount *account = f_ledger_account_find(chart, check->account);
+  NexusInt128           difference;
+  boolean               is_exact;
+  int64                 value = 0;
+
+  if (check->day > today) {
+    return FF_DAY_FUTURE;
+  }
+
+  if (account == NULL || account->kind != FAK_MONEY) {
+    return FF_ACCOUNT_UNKNOWN;
+  }
+
+  if (!f_ledger_account_holds(account, check->currency)) {
+    return FF_CURRENCY_NOT_HELD;
+  }
+
+  is_exact = nexus_int128_subtract(nexus_int128_from_int64(bank),
+                                   nexus_int128_from_int64(faustus_balances_account(balances, check->account, check->currency)), &difference);
+  NEXUS_PROGRAM_INVARIANT_ALWAYS(is_exact, "faustus: a difference of two amounts left 128 bits");
+
+  /* Booked, it stands on two lines, one of them with its sign turned. */
+  if (!nexus_int128_to_int64(difference, &value) || value == INT64_MIN_VAL) {
+    return FF_OVERFLOW;
+  }
+
+  *out_difference = value;
+
+  return FF_NONE;
+}
+
+void faustus_ledger_difference_lines(const FaustusChart *chart, const FaustusCheck *check, FaustusAmount difference, FaustusLine out_lines[2]) {
+  const FaustusAccount *account = f_ledger_account_find(chart, check->account);
+  NexusUUID             none    = nexus_identity_uuid_nil();
+
+  NEXUS_PROGRAM_PRECONDITION_ALWAYS(account != NULL && difference != 0 && difference != INT64_MIN_VAL, "faustus: no difference to book");
+
+  out_lines[0] =
+      faustus_ledger_line_money(check->account, account->counted ? faustus_ledger_unassigned_id() : none, check->currency, difference, check->day);
+  out_lines[1] = faustus_ledger_line_other(FAK_OUTSIDE, none, none, check->currency, -difference);
+}
+
+uint32 faustus_ledger_check_mark(const FaustusTransaction *transaction, NexusUUID account, FaustusCurrency currency, FaustusDay through,
+                                 FaustusLine *out_lines) {
+  NexusInt128 change   = f_ledger_account_change(transaction, account, currency);
+  boolean     is_entry = (transaction->flags & FAUSTUS_TRANSACTION_VOID) == 0u && nexus_int128_compare(change, nexus_int128_from_int64(0)) != 0;
+  uint32      marked   = 0u;
+  uint32      index;
+
+  for (index = 0u; index < transaction->line_count; index++) {
+    FaustusLine *line = &out_lines[index];
+
+    *line = transaction->lines[index];
+
+    if (is_entry && line->account_kind == FAK_MONEY && line->currency == currency && nexus_uint128_compare(line->account, account) &&
+        line->moved != FAUSTUS_DAY_NONE && line->moved <= through && (line->flags & FAUSTUS_LINE_CHECKED) == 0u) {
+      line->flags |= FAUSTUS_LINE_CHECKED;
+      marked++;
+    }
+  }
+
+  return marked;
+}
+
+boolean faustus_ledger_entry_late(const FaustusTransaction *transaction, NexusUUID account, FaustusCurrency currency, FaustusDay last_checked) {
+  NexusInt128 change = f_ledger_account_change(transaction, account, currency);
+  uint32      index;
+
+  if ((transaction->flags & FAUSTUS_TRANSACTION_VOID) != 0u || nexus_int128_compare(change, nexus_int128_from_int64(0)) == 0) {
+    return FALSE;
+  }
+
+  for (index = 0u; index < transaction->line_count; index++) {
+    const FaustusLine *line = &transaction->lines[index];
+
+    if (line->account_kind == FAK_MONEY && line->currency == currency && nexus_uint128_compare(line->account, account) &&
+        line->moved != FAUSTUS_DAY_NONE && line->moved < last_checked) {
+      return TRUE;
+    }
+  }
+
+  return FALSE;
+}
+
+boolean faustus_ledger_change_late(const FaustusTransaction *before, const FaustusTransaction *after, const FaustusCheck *checks,
+                                   uint32 check_count) {
+  uint32 index;
+
+  for (index = 0u; index < check_count; index++) {
+    const FaustusCheck *check = &checks[index];
+
+    boolean was_late = before != NULL && faustus_ledger_entry_late(before, check->account, check->currency, check->day);
+
+    if (!was_late && faustus_ledger_entry_late(after, check->account, check->currency, check->day)) {
+      return TRUE;
+    }
+  }
+
+  return FALSE;
 }
