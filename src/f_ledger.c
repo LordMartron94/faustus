@@ -1,0 +1,312 @@
+#include <nexus.h>
+
+#include <faustus.h>
+
+static const FaustusAccount *f_ledger_account_find(const FaustusChart *chart, NexusUUID id) {
+  uint32 index;
+
+  for (index = 0u; index < chart->account_count; index++) {
+    if (nexus_uint128_compare(chart->accounts[index].id, id)) {
+      return &chart->accounts[index];
+    }
+  }
+
+  return NULL;
+}
+
+static const FaustusVirtualAccount *f_ledger_virtual_find(const FaustusChart *chart, NexusUUID id) {
+  uint32 index;
+
+  for (index = 0u; index < chart->virtual_account_count; index++) {
+    if (nexus_uint128_compare(chart->virtual_accounts[index].id, id)) {
+      return &chart->virtual_accounts[index];
+    }
+  }
+
+  return NULL;
+}
+
+static boolean f_ledger_category_has(const FaustusChart *chart, NexusUUID id) {
+  uint32 index;
+
+  for (index = 0u; index < chart->category_count; index++) {
+    if (nexus_uint128_compare(chart->categories[index].id, id)) {
+      return TRUE;
+    }
+  }
+
+  return FALSE;
+}
+
+static boolean f_ledger_account_holds(const FaustusAccount *account, FaustusCurrency currency) {
+  uint32 index;
+
+  for (index = 0u; index < account->currency_count; index++) {
+    if (account->currencies[index] == currency) {
+      return TRUE;
+    }
+  }
+
+  return account->currency_count == 0u;
+}
+
+/* The rules one line keeps on its own. */
+static FaustusFault f_ledger_line_check(const FaustusChart *chart, const FaustusLine *line) {
+  const FaustusAccount *account    = NULL;
+  boolean               is_own     = line->account_kind == FAK_MONEY || line->account_kind == FAK_HOLDING || line->account_kind == FAK_DEBT;
+  boolean               is_counted = FALSE;
+  boolean               has_virtual;
+  char                  code[FAUSTUS_CURRENCY_CODE_CAPACITY];
+  FaustusCurrency       known;
+
+  if ((uint32)line->account_kind >= (uint32)FAK_COUNT) {
+    return FF_ACCOUNT_UNKNOWN;
+  }
+
+  faustus_money_currency_write(line->currency, code);
+
+  if (!faustus_money_currency_parse(code, &known) || known != line->currency) {
+    return FF_CURRENCY_UNKNOWN;
+  }
+
+  if (line->amount == 0 && line->quantity == 0) {
+    return FF_AMOUNT_ZERO;
+  }
+
+  if (line->quantity != 0 && line->account_kind != FAK_HOLDING) {
+    return FF_QUANTITY_MISPLACED;
+  }
+
+  if (is_own) {
+    account = f_ledger_account_find(chart, line->account);
+
+    if (account == NULL || account->kind != line->account_kind) {
+      return FF_ACCOUNT_UNKNOWN;
+    }
+
+    if (!f_ledger_account_holds(account, line->currency)) {
+      return FF_CURRENCY_NOT_HELD;
+    }
+
+    is_counted = account->kind == FAK_MONEY && account->counted;
+  } else if (!nexus_identity_uuid_is_nil(line->account)) {
+    return FF_ACCOUNT_UNKNOWN;
+  }
+
+  has_virtual = !nexus_identity_uuid_is_nil(line->virtual_account);
+
+  if (is_counted && !has_virtual) {
+    return FF_VIRTUAL_ACCOUNT_MISSING;
+  }
+
+  if (!is_counted && has_virtual) {
+    return FF_VIRTUAL_ACCOUNT_MISPLACED;
+  }
+
+  if (has_virtual && f_ledger_virtual_find(chart, line->virtual_account) == NULL) {
+    return FF_VIRTUAL_ACCOUNT_UNKNOWN;
+  }
+
+  if (!nexus_identity_uuid_is_nil(line->category)) {
+    if (line->account_kind != FAK_OUTSIDE) {
+      return FF_CATEGORY_MISPLACED;
+    }
+
+    if (!f_ledger_category_has(chart, line->category)) {
+      return FF_CATEGORY_UNKNOWN;
+    }
+  }
+
+  if (line->moved != FAUSTUS_DAY_NONE && line->account_kind != FAK_MONEY) {
+    return FF_DAY_MISPLACED;
+  }
+
+  return FF_NONE;
+}
+
+/*
+TRUE when the lines of every currency add up to zero. The sums are exact: no
+count of 64-bit amounts that fits memory overflows 128 bits.
+*/
+static boolean f_ledger_is_balanced(const FaustusTransaction *transaction) {
+  uint32 first;
+  uint32 index;
+
+  for (first = 0u; first < transaction->line_count; first++) {
+    FaustusCurrency currency = transaction->lines[first].currency;
+    NexusInt128     sum      = nexus_int128_from_int64(0);
+    boolean         is_exact;
+
+    /* A currency is summed once, from its first line. */
+    for (index = 0u; index < first; index++) {
+      if (transaction->lines[index].currency == currency) {
+        break;
+      }
+    }
+
+    if (index < first) {
+      continue;
+    }
+
+    for (index = first; index < transaction->line_count; index++) {
+      if (transaction->lines[index].currency == currency) {
+        is_exact = nexus_int128_add(sum, nexus_int128_from_int64(transaction->lines[index].amount), &sum);
+        NEXUS_PROGRAM_INVARIANT_ALWAYS(is_exact, "faustus: a sum of lines left 128 bits");
+      }
+    }
+
+    if (nexus_int128_compare(sum, nexus_int128_from_int64(0)) != 0) {
+      return FALSE;
+    }
+  }
+
+  return TRUE;
+}
+
+FaustusFault faustus_ledger_transaction_check(const FaustusChart *chart, const FaustusTransaction *transaction, uint32 *out_line) {
+  FaustusFault fault = FF_NONE;
+  uint32       index = transaction->line_count;
+
+  if (transaction->line_count < 2u) {
+    fault = FF_LINES_TOO_FEW;
+  } else if (transaction->day == FAUSTUS_DAY_NONE) {
+    fault = FF_DAY_MISSING;
+  }
+
+  if (fault == FF_NONE) {
+    for (index = 0u; index < transaction->line_count; index++) {
+      fault = f_ledger_line_check(chart, &transaction->lines[index]);
+
+      if (fault != FF_NONE) {
+        break;
+      }
+    }
+  }
+
+  /* Every line is sound; what is left is what they say together. */
+  if (fault == FF_NONE && !f_ledger_is_balanced(transaction)) {
+    fault = FF_UNBALANCED;
+    index = transaction->line_count;
+  }
+
+  if (out_line != NULL && fault != FF_NONE) {
+    *out_line = index;
+  }
+
+  return fault;
+}
+
+/*
+TRUE when `after` says what `before` says. With is_ticking, what a checked
+transaction still allows is left out of the comparison: the void mark and line
+check marks put on, and the day of an unchecked line that had none.
+*/
+static boolean f_ledger_is_unchanged(const FaustusTransaction *before, const FaustusTransaction *after, boolean is_ticking) {
+  uint32  marks         = is_ticking ? (FAUSTUS_TRANSACTION_VOID & ~before->flags) : 0u;
+  boolean is_same_links = nexus_uint128_compare(before->party, after->party) && nexus_uint128_compare(before->via, after->via) &&
+                          nexus_uint128_compare(before->refunds, after->refunds) && nexus_uint128_compare(before->corrects, after->corrects);
+  boolean is_same_head  = before->day == after->day && before->period == after->period && before->line_count == after->line_count &&
+                          (after->flags & ~marks) == before->flags;
+  uint32  index;
+
+  if (!is_same_links || !is_same_head) {
+    return FALSE;
+  }
+
+  for (index = 0u; index < before->line_count; index++) {
+    const FaustusLine *old  = &before->lines[index];
+    const FaustusLine *line = &after->lines[index];
+
+    boolean is_unchecked = (old->flags & FAUSTUS_LINE_CHECKED) == 0u;
+    boolean is_ticked    = is_ticking && is_unchecked && old->moved == FAUSTUS_DAY_NONE;
+    uint32  line_marks   = is_ticking ? (FAUSTUS_LINE_CHECKED & ~old->flags) : 0u;
+
+    boolean is_same_names = nexus_uint128_compare(old->account, line->account) &&
+                            nexus_uint128_compare(old->virtual_account, line->virtual_account) &&
+                            nexus_uint128_compare(old->category, line->category);
+    boolean is_same_figures =
+        old->amount == line->amount && old->quantity == line->quantity && old->currency == line->currency && old->account_kind == line->account_kind;
+
+    if (!is_same_names || !is_same_figures || (line->flags & ~line_marks) != old->flags || (!is_ticked && old->moved != line->moved)) {
+      return FALSE;
+    }
+  }
+
+  return TRUE;
+}
+
+/* How many lines of a transaction are the same entry as `like`: the same money on the same accounts. */
+static uint32 f_ledger_entry_count(const FaustusTransaction *transaction, const FaustusLine *like) {
+  uint32 count = 0u;
+  uint32 index;
+
+  for (index = 0u; transaction != NULL && index < transaction->line_count; index++) {
+    const FaustusLine *line = &transaction->lines[index];
+
+    if (nexus_uint128_compare(line->account, like->account) && nexus_uint128_compare(line->virtual_account, like->virtual_account) &&
+        line->amount == like->amount && line->quantity == like->quantity && line->currency == like->currency) {
+      count++;
+    }
+  }
+
+  return count;
+}
+
+FaustusFault faustus_ledger_change_check(const FaustusChart *chart, const FaustusTransaction *before, const FaustusTransaction *after,
+                                         FaustusDay today, uint32 *out_line) {
+  FaustusFault fault;
+  uint32       index;
+  boolean      is_checked = FALSE;
+
+  NEXUS_PROGRAM_PRECONDITION_ALWAYS(before == NULL || nexus_uint128_compare(before->id, after->id), "faustus: two transactions, not one change");
+
+  fault = faustus_ledger_transaction_check(chart, after, out_line);
+
+  if (fault != FF_NONE) {
+    return fault;
+  }
+
+  for (index = 0u; index < after->line_count; index++) {
+    if (after->day > today || after->lines[index].moved > today) {
+      fault = FF_DAY_FUTURE;
+
+      break;
+    }
+  }
+
+  for (index = 0u; before != NULL && index < before->line_count; index++) {
+    is_checked = is_checked || (before->lines[index].flags & FAUSTUS_LINE_CHECKED) != 0u;
+  }
+
+  if (fault == FF_NONE && before != NULL && (before->flags & FAUSTUS_TRANSACTION_VOID) != 0u && !f_ledger_is_unchanged(before, after, FALSE)) {
+    fault = FF_VOID_FINAL;
+  }
+
+  if (fault == FF_NONE && is_checked && !f_ledger_is_unchanged(before, after, TRUE)) {
+    fault = FF_CHECKED;
+  }
+
+  index = after->line_count;
+
+  if (fault == FF_NONE) {
+    for (index = 0u; index < after->line_count; index++) {
+      const FaustusLine           *line            = &after->lines[index];
+      const FaustusAccount        *account         = f_ledger_account_find(chart, line->account);
+      const FaustusVirtualAccount *virtual_account = f_ledger_virtual_find(chart, line->virtual_account);
+
+      boolean is_closed = (account != NULL && account->closed) || (virtual_account != NULL && virtual_account->closed);
+
+      if (is_closed && f_ledger_entry_count(after, line) > f_ledger_entry_count(before, line)) {
+        fault = FF_ACCOUNT_CLOSED;
+
+        break;
+      }
+    }
+  }
+
+  if (out_line != NULL && fault != FF_NONE) {
+    *out_line = index;
+  }
+
+  return fault;
+}

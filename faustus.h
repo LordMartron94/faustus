@@ -125,8 +125,9 @@ typedef enum FaustusFault {
   FF_PERCENTAGE_OVER,    /* a layer's percentages exceed 100 */
   FF_TARGET_MISSING,     /* a bucket that fills to a target its account lacks */
   FF_RHYTHM_INVALID,
-  FF_OVERFLOW, /* a figure does not fit 64 bits */
-  FF_CAPACITY, /* the output array is too small; the count says what it needs */
+  FF_OVERFLOW,          /* a figure does not fit 64 bits */
+  FF_CAPACITY,          /* the output array is too small; the count says what it needs */
+  FF_CURRENCY_NOT_HELD, /* a line in a currency its account does not hold */
 
   FF_COUNT
 } FaustusFault;
@@ -254,13 +255,17 @@ typedef enum FaustusAccountKind {
 /*
 Summary: one money account, holding or debt.
 Fields:
-  counted  money of it is divided among virtual accounts; FAK_MONEY only
+  counted     money of it is divided among virtual accounts; FAK_MONEY only
+  currencies  those it holds; NULL with a count of 0: any
 */
 typedef struct FaustusAccount {
   NexusUUID          id;
   FaustusAccountKind kind;
   boolean            counted;
   boolean            closed;
+
+  const FaustusCurrency *currencies;
+  uint32                 currency_count;
 } FaustusAccount;
 
 /* Summary: what money is for. */
@@ -453,7 +458,10 @@ extern FaustusTransactionKind faustus_ledger_transaction_kind(const FaustusChart
 Summary: faustus_ledger_unassigned_id gives the ID of the built-in virtual
   account for money nothing has claimed. The caller puts it in its chart.
 */
-extern NexusUUID faustus_ledger_unassigned_id(void);
+static NEXUS_MAYBE_UNUSED NexusUUID faustus_ledger_unassigned_id(void) {
+  /* The version digit 8 keeps it apart from every ID a caller makes for a record of its own. */
+  return nexus_uint128_make((uint64)0x8000000000000001u, (uint64)0x0000000000008000u);
+}
 
 /*
 Summary: faustus_ledger_transaction_check says whether a transaction, as it

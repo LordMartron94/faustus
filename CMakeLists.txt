@@ -13,16 +13,13 @@ target_link_libraries(faustus
     PUBLIC Nexus::Nexus Echo::Echo Blaze::Blaze
 )
 
-file(GLOB faustus_test_sources CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.c"
-)
-
-if(BUILD_TESTING AND faustus_test_sources)
-    add_executable(faustus_tests ${faustus_test_sources})
-
-    target_link_libraries(faustus_tests PRIVATE Faustus::Faustus)
-
-    add_test(NAME faustus_tests COMMAND faustus_tests)
+if(BUILD_TESTING)
+    foreach(faustus_test projection ledger)
+        string(REPLACE "projection_" "" faustus_test_target "faustus_${faustus_test}_tests")
+        add_executable(${faustus_test_target} "tests/f_${faustus_test}_tests.c")
+        target_link_libraries(${faustus_test_target} PRIVATE Faustus::Faustus)
+        add_test(NAME ${faustus_test_target} COMMAND ${faustus_test_target})
+    endforeach()
 endif()
 
 if(BUILD_TESTING)
