@@ -2,6 +2,8 @@
 
 #include <faustus.h>
 
+#include "./f_internal.h"
+
 /*
 The currencies of ISO 4217 by how many decimals their smallest unit has, each
 list its codes with a space between. BGN and ANG are withdrawn and kept, for
@@ -24,7 +26,6 @@ history. The longest list is in two, for C89's limit on a string literal.
 #define FAUSTUS_CODES_4 "CLF UYW"
 
 #define FAUSTUS_CODE_LETTERS 3u
-#define FAUSTUS_LETTER_BITS  8u
 
 typedef struct FaustusMinorUnits {
   const char *codes;
@@ -35,13 +36,13 @@ static const FaustusMinorUnits faustus_money_units[] = {
     {FAUSTUS_CODES_2_FIRST, 2u}, {FAUSTUS_CODES_2_SECOND, 2u}, {FAUSTUS_CODES_0, 0u}, {FAUSTUS_CODES_3, 3u}, {FAUSTUS_CODES_4, 4u},
 };
 
-/* A currency is its three letters, the first highest. */
+/* Summary: a currency is its three letters, the first highest. */
 static FaustusCurrency f_money_pack(const char *code) {
-  return ((FaustusCurrency)(byte)code[0] << (2u * FAUSTUS_LETTER_BITS)) | ((FaustusCurrency)(byte)code[1] << FAUSTUS_LETTER_BITS) |
+  return ((FaustusCurrency)(byte)code[0] << (2u * FAUSTUS_CURRENCY_LETTER_BITS)) | ((FaustusCurrency)(byte)code[1] << FAUSTUS_CURRENCY_LETTER_BITS) |
          (FaustusCurrency)(byte)code[2];
 }
 
-static boolean f_money_digits_find(FaustusCurrency currency, uint32 *out_digits) {
+boolean f_money_digits_find(FaustusCurrency currency, uint32 *out_digits) {
   uint32 group;
 
   for (group = 0u; group < (uint32)NEXUS_ARRAY_SIZE_ELEMENTS(faustus_money_units); group++) {
@@ -84,54 +85,22 @@ boolean faustus_money_currency_parse(const char *code, FaustusCurrency *out_curr
   return TRUE;
 }
 
-void faustus_money_currency_write(FaustusCurrency currency, char out_code[FAUSTUS_CURRENCY_CODE_CAPACITY]) {
-  out_code[0] = (char)(currency >> (2u * FAUSTUS_LETTER_BITS));
-  out_code[1] = (char)(currency >> FAUSTUS_LETTER_BITS);
-  out_code[2] = (char)currency;
-  out_code[3] = '\0';
-}
-
 uint32 faustus_money_currency_digits(FaustusCurrency currency) {
   uint32  digits = 0u;
   boolean is_known;
 
   is_known = f_money_digits_find(currency, &digits);
-  NEXUS_PROGRAM_PRECONDITION_ALWAYS(is_known, "faustus: not a currency");
+  NEXUS_PROGRAM_PRECONDITION(is_known, "faustus: not a currency");
 
   return digits;
 }
 
-/* 10 to the power of a number of decimals, which is a currency's or a rate's. */
-static int64 f_money_power(uint32 digits) {
-  int64  power = 1;
-  uint32 step;
-
-  for (step = 0u; step < digits; step++) {
-    power *= 10;
-  }
-
-  return power;
-}
-
-FaustusFault faustus_money_convert(FaustusAmount amount, const FaustusRate *rate, FaustusAmount *out_amount) {
-  uint32      given  = faustus_money_currency_digits(rate->from);
-  uint32      made   = faustus_money_currency_digits(rate->to);
-  NexusInt128 up     = nexus_int128_from_int64(made > given ? f_money_power(made - given) : 1);
-  NexusInt128 down   = nexus_int128_from_int64(f_money_power(FAUSTUS_RATE_SCALE + (given > made ? given - made : 0u)));
-  NexusInt128 scaled = nexus_int128_from_int64(0);
+FaustusFault f_money_quotient_round(NexusInt128 scaled, NexusInt128 down, FaustusAmount *out_amount) {
   NexusInt128 quotient;
   NexusInt128 remainder;
   NexusInt128 doubled;
   boolean     is_exact;
   int64       result = 0;
-
-  /* The product of two 64-bit numbers fits 128 bits; scaled up it may not, and is then no 64-bit answer either. */
-  is_exact = nexus_int128_multiply(nexus_int128_from_int64(amount), nexus_int128_from_int64(rate->value), &scaled);
-  NEXUS_PROGRAM_INVARIANT_ALWAYS(is_exact, "faustus: a product of 64 bits left 128");
-
-  if (!nexus_int128_multiply(scaled, up, &scaled)) {
-    return FF_OVERFLOW;
-  }
 
   is_exact = nexus_int128_divide_modulo(scaled, down, &quotient, &remainder);
 
@@ -151,7 +120,7 @@ FaustusFault faustus_money_convert(FaustusAmount amount, const FaustusRate *rate
     }
   }
 
-  NEXUS_PROGRAM_INVARIANT_ALWAYS(is_exact, "faustus: a rounding left 128 bits");
+  NEXUS_PROGRAM_INVARIANT(is_exact, "faustus: a rounding left 128 bits");
 
   if (!nexus_int128_to_int64(quotient, &result)) {
     return FF_OVERFLOW;
@@ -162,7 +131,26 @@ FaustusFault faustus_money_convert(FaustusAmount amount, const FaustusRate *rate
   return FF_NONE;
 }
 
-/* TRUE when the part at `first` gets a unit left over before that at `second`: the larger fraction, then the smaller ID. */
+FaustusFault faustus_money_convert(FaustusAmount amount, const FaustusRate *rate, FaustusAmount *out_amount) {
+  uint32      given  = faustus_money_currency_digits(rate->from);
+  uint32      made   = faustus_money_currency_digits(rate->to);
+  NexusInt128 up     = nexus_int128_from_int64(made > given ? (int64)nexus_strings_decimal_unit(made - given) : 1);
+  NexusInt128 down   = nexus_int128_from_int64((int64)nexus_strings_decimal_unit(FAUSTUS_RATE_SCALE + (given > made ? given - made : 0u)));
+  NexusInt128 scaled = nexus_int128_from_int64(0);
+  boolean     is_exact;
+
+  /* The product of two 64-bit numbers fits 128 bits; scaled up it may not, and is then no 64-bit answer either. */
+  is_exact = nexus_int128_multiply(nexus_int128_from_int64(amount), nexus_int128_from_int64(rate->value), &scaled);
+  NEXUS_PROGRAM_INVARIANT(is_exact, "faustus: a product of 64 bits left 128");
+
+  if (!nexus_int128_multiply(scaled, up, &scaled)) {
+    return FF_OVERFLOW;
+  }
+
+  return f_money_quotient_round(scaled, down, out_amount);
+}
+
+/* Summary: TRUE when the part at `first` gets a unit left over before that at `second`: the larger fraction, then the smaller ID. */
 static boolean f_money_fraction_precedes(const NexusInt128 *fractions, const FaustusPart *parts, uint32 first, uint32 second) {
   int32     order = nexus_int128_compare(fractions[first], fractions[second]);
   NexusUUID one   = parts[first].id;
@@ -173,7 +161,7 @@ static boolean f_money_fraction_precedes(const NexusInt128 *fractions, const Fau
   }
 
   if (!nexus_uint128_compare(one, other)) {
-    return one.hi != other.hi ? one.hi < other.hi : one.lo < other.lo;
+    return f_id_precedes(one, other);
   }
 
   return first < second;
@@ -193,8 +181,8 @@ FaustusFault faustus_money_apportion(FaustusAmount amount, const FaustusPart *pa
     is_exact = is_exact && nexus_int128_add(total, nexus_int128_from_uint64(parts[index].weight), &total);
   }
 
-  NEXUS_PROGRAM_PRECONDITION_ALWAYS(is_exact && nexus_int128_compare(total, nexus_int128_from_int64(0)) > 0,
-                                    "faustus: an amount is split by parts with weight");
+  NEXUS_PROGRAM_PRECONDITION(is_exact && nexus_int128_compare(total, nexus_int128_from_int64(0)) > 0,
+                             "faustus: an amount is split by parts with weight");
 
   nexus_data_arena_initialize(&arena);
   fractions = (NexusInt128 *)nexus_data_arena_allocate(&arena, (uint_large)part_count * NEXUS_SIZEOF(*fractions));
@@ -212,7 +200,7 @@ FaustusFault faustus_money_apportion(FaustusAmount amount, const FaustusPart *pa
       is_exact = nexus_int128_negate(fractions[index], &fractions[index]);
     }
 
-    NEXUS_PROGRAM_INVARIANT_ALWAYS(is_exact, "faustus: a share left 128 bits");
+    NEXUS_PROGRAM_INVARIANT(is_exact, "faustus: a share left 128 bits");
     left -= out_shares[index];
   }
 

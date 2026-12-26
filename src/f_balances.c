@@ -2,6 +2,8 @@
 
 #include <faustus.h>
 
+#include "./f_internal.h"
+
 #define FAUSTUS_BALANCE_CAPACITY 64u
 
 /* What one account holds of one virtual account in one currency. */
@@ -64,16 +66,7 @@ static FaustusSum *f_balances_sum_get(FaustusBalances *balances, const FaustusLi
   return (FaustusSum *)nexus_data_list_append(balances->sums, &made);
 }
 
-static uint64 f_balances_size_get(int64 value) {
-  return value < 0 ? (uint64)0u - (uint64)value : (uint64)value;
-}
-
-/* TRUE for a line on an account of the caller's: the ledger's own accounts have no balance here. */
-static boolean f_balances_line_is_own(const FaustusLine *line) {
-  return line->account_kind == FAK_MONEY || line->account_kind == FAK_HOLDING || line->account_kind == FAK_DEBT;
-}
-
-/* Counts a transaction (sign 1) or takes it out again (sign -1). */
+/* Summary: counts a transaction (sign 1) or takes it out again (sign -1). */
 static FaustusFault f_balances_apply(FaustusBalances *balances, const FaustusTransaction *transaction, int64 sign) {
   uint64  amounts     = balances->amounts;
   uint64  quantities  = balances->quantities;
@@ -87,10 +80,10 @@ static FaustusFault f_balances_apply(FaustusBalances *balances, const FaustusTra
   /* All of it is measured before any of it is counted, so that a refusal changes nothing. */
   for (index = 0u; index < transaction->line_count; index++) {
     const FaustusLine *line     = &transaction->lines[index];
-    uint64             amount   = f_balances_size_get(line->amount);
-    uint64             quantity = f_balances_size_get(line->quantity);
+    uint64             amount   = nexus_int64_magnitude(line->amount);
+    uint64             quantity = nexus_int64_magnitude(line->quantity);
 
-    if (!f_balances_line_is_own(line)) {
+    if (!f_ledger_kind_is_own(line->account_kind)) {
       continue;
     }
 
@@ -111,7 +104,7 @@ static FaustusFault f_balances_apply(FaustusBalances *balances, const FaustusTra
     FaustusAmount      amount;
     boolean            is_moved;
 
-    if (!f_balances_line_is_own(line)) {
+    if (!f_ledger_kind_is_own(line->account_kind)) {
       continue;
     }
 
