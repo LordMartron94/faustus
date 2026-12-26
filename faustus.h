@@ -146,6 +146,7 @@ typedef enum FaustusFault {
   FF_SETTLE_UNFIT,       /* a transaction that does not pay the schedule */
   FF_SETTLE_OVER,        /* more settled than the transaction holds unlinked */
   FF_HOLDING_SHORT,      /* fewer units of a holding than none */
+  FF_LEFTOVER_CHAIN,     /* leftovers moved to an account that does not keep its own */
   FF_NOT_COUNTED,        /* a card, or what pays it, outside the virtual accounts */
 
   FF_COUNT
@@ -949,6 +950,14 @@ typedef enum FaustusView {
 } FaustusView;
 
 /*
+Summary: how many budget periods there are from `period` through the one holding
+  a day; 1 for a day before its end.
+Returns: FF_NONE, what faustus_period_containing says, or FF_OVERFLOW past 1200
+  periods.
+*/
+extern FaustusFault faustus_period_until(const FaustusPeriodRule *rules, uint32 rule_count, FaustusPeriod period, FaustusDay day, uint32 *out_count);
+
+/*
 Summary: an amount per `from` shown per week, month and so on, by year average.
 Description: a year is 12 months, 4 quarters, 52 weeks and 364 days, so that a
   week is 12/52 of a month. Rounded half away from zero. Only what is shown
@@ -1023,17 +1032,24 @@ typedef struct FaustusLeftoverRule {
   FaustusLeftover rule;
 } FaustusLeftoverRule;
 
-/* Summary: the budget's rules, as stored or as a preview or draft has them. */
+/*
+Summary: the budget's rules, as stored or as a preview or draft has them.
+Fields:
+  periods  the budget period rules, as faustus_period_containing takes them;
+    needed for a dated target and a bucket with its own period
+*/
 typedef struct FaustusRules {
   const FaustusLayer        *layers;
   const FaustusBucket       *buckets;
   const FaustusTarget       *targets;
   const FaustusLeftoverRule *leftovers;
+  const FaustusPeriodRule   *periods;
 
   uint32 layer_count;
   uint32 bucket_count;
   uint32 target_count;
   uint32 leftover_count;
+  uint32 period_count;
 
   FaustusCurrency currency; /* the primary one */
 } FaustusRules;
@@ -1041,11 +1057,13 @@ typedef struct FaustusRules {
 /*
 Summary: faustus_waterfall_rules_check says what does not fit: an unknown layer
   or virtual account, a bucket feeding Unassigned or a closed virtual account, an
-  amount below zero, a layer over 100 percent, a missing target.
+  amount below zero, a layer over 100 percent, a missing target, an own period
+  on a bucket that is not fixed, leftovers moved to nowhere or to an account that
+  does not keep its own.
 Params: out_index  out, may be NULL; the bucket at fault
 Returns: FF_NONE, FF_RULE_REFERENCE, FF_RULE_AMOUNT, FF_PERCENTAGE_OVER,
-  FF_SAME_PLACE, FF_VIRTUAL_ACCOUNT_UNKNOWN, FF_ACCOUNT_CLOSED or
-  FF_TARGET_MISSING.
+  FF_SAME_PLACE, FF_VIRTUAL_ACCOUNT_UNKNOWN, FF_ACCOUNT_CLOSED,
+  FF_TARGET_MISSING, FF_RHYTHM_INVALID or FF_LEFTOVER_CHAIN.
 */
 extern FaustusFault faustus_waterfall_rules_check(const FaustusRules *rules, const FaustusChart *chart, uint32 *out_index);
 
@@ -1057,19 +1075,40 @@ Fields:
   divided          what the waterfall has already moved to it for this period
   spent            what left it this period for spending or investing, refunds
     taken off
+  since            the day its leftovers were last due: the period's first day,
+    or the first day of the current one of its shorter own periods
+  unspent          what its leftover rule is to take out: what it held when
+    `since` began, less what is reserved for the own periods still to start; 0
+    when it keeps its own or the period is not the current one
+  carried          what the leftover moves recorded since then have moved to it,
+    below zero when out of it
+  moved            what the owner's own moves of this period moved to it, which
+    no rule counts before the next period
 */
 typedef struct FaustusFigure {
   NexusUUID     virtual_account;
   FaustusAmount before_spending;
   FaustusAmount divided;
   FaustusAmount spent;
+  FaustusDay    since;
+  FaustusAmount unspent;
+  FaustusAmount carried;
+  FaustusAmount moved;
 } FaustusFigure;
 
-/* Summary: an upcoming bill, for cover the bills. */
+/*
+Summary: a bill the period must cover.
+Fields:
+  amount   all of it, what of it was paid this period included
+  due      the earliest bill takes the money already set aside first
+  periods  over how many budget periods, this one included, what the money does
+    not cover is spread; 0 is 1
+*/
 typedef struct FaustusBill {
   NexusUUID     virtual_account;
-  FaustusAmount missing;
+  FaustusAmount amount;
   FaustusDay    due;
+  uint32        periods;
 } FaustusBill;
 
 /*
@@ -1096,9 +1135,12 @@ Description:
   has none. The income is the arrived money on Unassigned of the transactions
   with FAUSTUS_TRANSACTION_DIVIDE, returned money that of those with
   FAUSTUS_TRANSACTION_RETURN. Only rules->currency counts.
-Params: period  a budget period, or an own period for its leftovers
+Params:
+  rules   kept by the accumulator: they must outlive it
+  period  a budget period
+  today   leftovers are only due in the period that holds it
 */
-extern FaustusFigures *faustus_figures_create(NexusDataArena *arena, const FaustusRules *rules, FaustusPeriod period);
+extern FaustusFigures *faustus_figures_create(NexusDataArena *arena, const FaustusRules *rules, FaustusPeriod period, FaustusDay today);
 
 /* Returns: FF_NONE, or FF_OVERFLOW with the figures unchanged. */
 extern FaustusFault faustus_figures_add(FaustusFigures *figures, const FaustusTransaction *transaction);
@@ -1121,6 +1163,15 @@ typedef struct FaustusBucketShare {
 } FaustusBucketShare;
 
 /*
+Summary: faustus_waterfall_leftover gives what happens to a virtual account's
+  unspent money: the owner's rule, or by default FL_RETURN for an account a
+  bucket feeds that has no target and no cover-the-bills bucket, else FL_KEEP.
+Params: out_to  out, may be NULL; FL_MOVE: where to, else nil
+Returns: FL_RETURN, FL_KEEP or FL_MOVE.
+*/
+extern FaustusLeftover faustus_waterfall_leftover(const FaustusRules *rules, NexusUUID virtual_account, NexusUUID *out_to);
+
+/*
 Summary: faustus_waterfall_divide divides a period's money over the buckets.
 Description:
   Every minimum is reserved first: when they are more than the money, the higher
@@ -1134,12 +1185,20 @@ Description:
     The same result whatever order the rules are listed in; never more than
   income plus returned, and nothing when that is below zero; what no bucket
   takes stays undivided.
+    Leftover moves not yet recorded count as made: what returns is part of the
+  money divided. A target and cover the bills measure what an account held before
+  this period's spending, division and own moves; a later bucket on the account
+  asks only for what the others did not give, and none reserves a minimum beyond
+  that. A dated target asks for what is missing divided by the budget periods
+  from this one through the one holding the date, rounded up, and is flagged
+  FAUSTUS_SHARE_DATE_UNMET when the last of them gets less.
+    A fixed bucket with its own period asks once for every own period starting
+  in the budget period when that is the shorter one, and else its share by
+  length, rounded up.
 Params: out_shares  out; rules->bucket_count of them, in the order of the
   buckets. asked is what the rule asks, at least the minimum; of a remainder, what
   it is given when that is more.
 Returns: FF_NONE, FF_OVERFLOW, or what rules_check would say without a chart.
-Errors: a bucket of the kind FBK_FILL, FBK_BY_DATE or FBK_BILLS panics: they are
-  not built yet.
 */
 extern FaustusFault faustus_waterfall_divide(const FaustusRules *rules, const FaustusPeriodFigures *figures, FaustusBucketShare *out_shares);
 
@@ -1163,7 +1222,14 @@ Returns: FF_NONE, FF_OVERFLOW, or FF_CAPACITY with out_moves then holding the
 extern FaustusFault faustus_waterfall_difference(const FaustusPeriodFigures *figures, const FaustusBucketShare *shares, uint32 share_count,
                                                  FaustusMove *out_moves, uint32 capacity, uint32 *out_count);
 
-/* Summary: the moves of unspent money at a period's or own period's end. */
+/*
+Summary: the leftover moves still to make for what was unspent when the period,
+  or an account's own period, began: back to Unassigned, or to the account its
+  rule names, in the order of the IDs of the accounts they are taken from.
+Description: the caller records them with FAUSTUS_TRANSACTION_RETURN and
+  `period` set to the `since` of the figure they are taken from.
+Returns: FF_NONE, FF_OVERFLOW, or FF_CAPACITY as faustus_waterfall_difference.
+*/
 extern FaustusFault faustus_waterfall_leftovers(const FaustusRules *rules, const FaustusPeriodFigures *figures, FaustusMove *out_moves,
                                                 uint32 capacity, uint32 *out_count);
 
@@ -1180,6 +1246,12 @@ typedef enum FaustusWeekendShift {
 } FaustusWeekendShift;
 
 /*
+As a schedule's end: it was cancelled before its first payment, so the rhythm
+names none. No date has this number.
+*/
+#define FAUSTUS_DAY_NEVER ((FaustusDay)(INT64_MIN_VAL + 1))
+
+/*
 Summary: something that repeats.
 Fields:
   to_account       a transfer's receiving account; else nil
@@ -1189,7 +1261,7 @@ Fields:
                    one or more
   amount           above zero; from account to to_account or the outside
   income           money comes in to account instead; not with a to_account
-  end              the last day the rhythm may name, or FAUSTUS_DAY_NONE
+  end              the last day the rhythm may name, FAUSTUS_DAY_NONE or FAUSTUS_DAY_NEVER
   count            how many times, or 0 for no limit
   estimated        the amount is a guess: a payment of another amount settles it too
 */
@@ -1253,6 +1325,14 @@ static NEXUS_MAYBE_UNUSED FaustusAmount faustus_schedule_lacking(const FaustusEx
   return expected->amount - expected->settled;
 }
 
+/* Summary: how much of a transaction of a day settles an occurrence. */
+typedef struct FaustusPayment {
+  NexusUUID     schedule;
+  FaustusDay    due;
+  FaustusDay    day;
+  FaustusAmount amount;
+} FaustusPayment;
+
 /*
 Summary: a schedule with what has happened to it.
 Fields:
@@ -1266,6 +1346,7 @@ typedef struct FaustusCommitment {
   const FaustusExpected *kept;
   uint32                 price_count;
   uint32                 kept_count;
+  FaustusDay             since; /* cover the bills asks for no occurrence before it */
 } FaustusCommitment;
 
 /*
@@ -1341,11 +1422,23 @@ Description:
 extern boolean faustus_schedule_match(const FaustusSchedule *schedule, const FaustusExpected *expected, const FaustusTransaction *transaction);
 
 /*
-Summary: the bills due up to a day with what each still lacks, the money of a
-  virtual account going to its earliest bill first.
+Summary: faustus_schedule_bills lists what cover the bills must cover in a budget
+  period.
+Description:
+  A bill belongs to the period it was paid in, or else to the one it is due in,
+  an overdue one to the current period. It is asked for in full. For a schedule
+  that repeats less often than the budget period, and has no bill in this one,
+  the next open occurrence is spread over the periods from this one through the
+  one holding its day. Income, transfers and schedules that name no virtual
+  account are no bills.
+Params: payments  what settled occurrences, in any order
+Returns: FF_NONE, what faustus_schedule_expected or faustus_period_containing
+  says, or FF_CAPACITY with out_bills then holding the first `capacity` of them
+  and out_count all.
 */
-extern FaustusFault faustus_schedule_bills(const FaustusCommitment *commitments, uint32 commitment_count, const FaustusBalances *balances,
-                                           FaustusDay through, FaustusBill *out_bills, uint32 capacity, uint32 *out_count);
+extern FaustusFault faustus_schedule_bills(const FaustusCommitment *commitments, uint32 commitment_count, const FaustusPayment *payments,
+                                           uint32 payment_count, const FaustusPeriodRule *rules, uint32 rule_count, FaustusPeriod period,
+                                           FaustusBill *out_bills, uint32 capacity, uint32 *out_count);
 
 /* Summary: what one virtual account gets and keeps in one coming period. */
 typedef struct FaustusForecast {
@@ -1371,14 +1464,95 @@ extern FaustusFault faustus_waterfall_forecast(const FaustusRules *rules, const 
                                                const FaustusSingle *amounts, uint32 amount_count, FaustusAmount income, uint32 periods,
                                                FaustusForecast *out_forecast, uint32 capacity, uint32 *out_count);
 
-/* Summary: a subscription's terms. */
+/* ---------------------------------------------------------------------------- */
+/* SUBSCRIPTIONS                                                                 */
+/* ---------------------------------------------------------------------------- */
+
+/*
+Summary: a subscription's terms. The subscription itself is a schedule.
+Fields:
+  notice    how long before a renewal it must be cancelled; every and unit,
+            start unused; every 0: no notice period
+  renewal   how often it renews again after term_end; every and unit, start
+            unused; every 0: once, after which it can be ended at any time
+  term_end  the day the trial or minimum term is over, or it next renews: the
+            first day of the term that is to be stopped; FAUSTUS_DAY_NONE: none
+*/
 typedef struct FaustusSubscription {
-  FaustusRhythm notice;   /* every and unit; start unused */
-  FaustusDay    term_end; /* of the trial or minimum term, or the next renewal */
+  FaustusRhythm notice;
+  FaustusRhythm renewal;
+  FaustusDay    term_end;
 } FaustusSubscription;
 
-/* Summary: the last day to cancel before the term ends. */
-extern FaustusDay faustus_schedule_cancel_by(const FaustusSubscription *subscription);
+/*
+Summary: faustus_subscription_cancel_by gives the next renewal that can still be
+  stopped and the last day to cancel it.
+Description:
+  That day is the notice period before the renewal, less one day; where a month
+  is shorter it comes out early, never late. Renewals are counted from term_end,
+  so a month end does not drift.
+Params:
+  today         the first renewal with a last day on or after it is given
+  out_renews    out; FAUSTUS_DAY_NONE when no date binds any more
+  out_cancel_by out; as out_renews
+Returns: FF_NONE; FF_RHYTHM_INVALID for a period in month ends or an unknown
+  unit; FF_OVERFLOW outside the calendar.
+*/
+extern FaustusFault faustus_subscription_cancel_by(const FaustusSubscription *subscription, FaustusDay today, FaustusDay *out_renews,
+                                                   FaustusDay *out_cancel_by);
+
+/* Summary: what something that repeats costs. */
+typedef struct FaustusCost {
+  FaustusDay    next; /* the next day that is still to be paid; FAUSTUS_DAY_NONE: no more */
+  FaustusAmount amount;
+  FaustusAmount per_month;
+  FaustusAmount per_year;
+} FaustusCost;
+
+/*
+Summary: faustus_subscription_cost gives the next payment of a commitment from a
+  day on and what its amount comes to per month and year, by year average
+  (faustus_period_view_amount).
+Description: money in, a transfer and a schedule with nothing more to pay cost
+  nothing: next is FAUSTUS_DAY_NONE and every amount 0.
+Returns: FF_NONE, what faustus_schedule_check says, or FF_OVERFLOW.
+*/
+extern FaustusFault faustus_subscription_cost(const FaustusCommitment *commitment, FaustusDay today, FaustusCost *out_cost);
+
+/*
+Summary: faustus_subscription_later_charge says whether a transaction looks like
+  a charge for something that was cancelled.
+Description:
+  It pays the schedule (faustus_schedule_paid) after the last payment, or, when
+  none was to follow, on or after the day it was cancelled. Where the schedule
+  names a party the transaction names it too and is within a quarter of the
+  amount; else it is the amount exactly. A day within
+  FAUSTUS_SCHEDULE_MATCH_DAYS of the last payment is that payment. A charge the
+  caller has linked to a payment is the caller's to leave out.
+Params:
+  last       the last payment's day, or FAUSTUS_DAY_NONE
+  cancelled  the day it was cancelled
+  amount     what it asked then
+*/
+extern boolean faustus_subscription_later_charge(const FaustusSchedule *schedule, FaustusDay last, FaustusDay cancelled, FaustusAmount amount,
+                                                 const FaustusTransaction *transaction);
+
+/*
+Summary: faustus_subscription_freed gives how much of the money set aside a
+  cancelled schedule no longer needs, to offer a move of it. It moves nothing.
+Description:
+  What the schedule's virtual account holds beyond what the other payments from
+  it due around now (31 days either side of today, none after the first payment
+  that will not come) still lack, and no more than that first payment. 0 for Unassigned money and for money in or a transfer.
+Params:
+  commitments  all of them, the cancelled one as it was before it ended
+  cancelled    its index
+  last         the rhythm's day of its last payment, or FAUSTUS_DAY_NONE
+  held         what its virtual account holds in its currency
+Returns: FF_NONE, what faustus_schedule_check says, or FF_OVERFLOW.
+*/
+extern FaustusFault faustus_subscription_freed(const FaustusCommitment *commitments, uint32 commitment_count, uint32 cancelled, FaustusDay last,
+                                               FaustusDay today, FaustusAmount held, FaustusAmount *out_amount);
 
 /* ---------------------------------------------------------------------------- */
 /* CARDS AND PAY-LATER                                                           */

@@ -4,9 +4,29 @@
 
 #include <faustus.h>
 
+/* An estimated amount, or one the same party asks, may be off by one part in this many. */
+#define FAUSTUS_SCHEDULE_MATCH_PART 4
+
 /* A total order of IDs, which breaks ties the same way each time. */
 static NEXUS_MAYBE_UNUSED boolean f_id_precedes(NexusUUID first, NexusUUID second) {
   return first.hi != second.hi ? first.hi < second.hi : first.lo < second.lo;
+}
+
+/*
+How many of each unit of a rhythm a year has, so that lengths compare: 364 days
+are 52 weeks and 12 months, and a month's last day is a month.
+*/
+static NEXUS_MAYBE_UNUSED int64 f_period_units_a_year(FaustusRhythmUnit unit) {
+  static const int64 units[] = {364, 52, 12, 1, 12};
+
+  NEXUS_PROGRAM_PRECONDITION_ALWAYS(unit < FRU_COUNT, "faustus: not a unit of a rhythm");
+
+  return units[unit];
+}
+
+/* TRUE when the rhythm's cycle is longer than the other's, by year average. */
+static NEXUS_MAYBE_UNUSED boolean f_period_is_longer(const FaustusRhythm *rhythm, const FaustusRhythm *other) {
+  return (int64)rhythm->every * f_period_units_a_year(other->unit) > (int64)other->every * f_period_units_a_year(rhythm->unit);
 }
 
 /*

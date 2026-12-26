@@ -232,7 +232,7 @@ account its balance before this period's spending and what the waterfall has
 already moved. Faustus collects them from the same transactions:
 
 ```c
-FaustusFigures *figures = faustus_figures_create(arena, &rules, period);
+FaustusFigures *figures = faustus_figures_create(arena, &rules, period, today);
 
 /* every transaction, as for balances */
 fault = faustus_figures_add(figures, &transaction);
@@ -254,6 +254,23 @@ recalculation later subtracts, and what tells it apart from the owner's own move
 Income enters the waterfall when its money line is on Unassigned and the
 transaction has `FAUSTUS_TRANSACTION_DIVIDE`; `period` counts it towards another period.
 
+The rules also carry the targets, the leftover choices and the period rules.
+Cover the bills needs the period's bills, added to the figures:
+
+```c
+fault = faustus_schedule_bills(commitments, count, payments, payment_count, periods, period_count, period, bills, capacity, &bill_count);
+
+for (i = 0; i < bill_count; i++) {
+  faustus_figures_bill_add(figures, &bills[i]);
+}
+```
+
+`faustus_waterfall_leftovers` gives the moves of what was unspent when the
+period, or a shorter own period, began. The caller records them with
+`FAUSTUS_TRANSACTION_RETURN` and `period` set to the figure's `since`, before the
+division. `faustus_waterfall_divide` counts those not yet recorded, so a preview
+and a confirmed period say the same.
+
 ## Schedules
 
 A `FaustusCommitment` is a schedule with its price history and the occurrences the
@@ -273,8 +290,22 @@ module records them as any transaction, and links it to the occurrence after
 module's: what is settled is what `faustus_schedule_paid` still gives of the
 linked transactions, so a voided one opens its occurrence again.
 
-The forecast and the runway take the same commitments, and
-`faustus_schedule_bills` turns them into what cover the bills still misses.
+The forecast and the runway take the same commitments, as
+`faustus_schedule_bills` does for cover the bills.
+
+## Subscriptions
+
+A subscription is a schedule with terms (`FaustusSubscription`): the day its
+trial or minimum term ends or it renews, the notice period and how often it
+renews after that. Ask `faustus_subscription_cancel_by` with today: it gives the
+next renewal that can still be stopped and the last day to do so, or none. For
+an overview `faustus_subscription_cost` gives each commitment's next payment and
+what it comes to per month and year; adding them up is the caller's.
+
+To cancel, set the schedule's `end` to the last payment's day.
+`faustus_subscription_freed` says how much set-aside money that leaves spare, for
+a move the owner makes or not, and `faustus_subscription_later_charge` whether a
+transaction looks like a charge that should not have come.
 
 ## Cards and pay-later
 
