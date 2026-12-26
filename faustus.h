@@ -141,6 +141,7 @@ typedef enum FaustusFault {
   FF_REFUND_OVER,        /* the refunds of a purchase would pass what was paid */
   FF_STILL_ESTIMATED,    /* a refund of a purchase whose amount is still a guess */
   FF_CORRECTS_LIVE,      /* a correction of a transaction that is missing or still counts */
+  FF_RULE_AMOUNT,        /* a bucket's amount or minimum below zero */
 
   FF_COUNT
 } FaustusFault;
@@ -233,7 +234,7 @@ Params:
   out_shares  out; part_count amounts, in the order of parts
 Errors:
   No parts, or weights that are all zero, is a programmer error (asserts).
-  Returns FF_NONE or FF_OVERFLOW.
+  Returns FF_NONE: no amount or weight overflows.
 */
 extern FaustusFault faustus_money_apportion(FaustusAmount amount, const FaustusPart *parts, uint32 part_count, FaustusAmount *out_shares);
 
@@ -469,6 +470,11 @@ typedef enum FaustusTransactionKind {
   FTK_COUNT
 } FaustusTransactionKind;
 
+/*
+Summary: faustus_ledger_transaction_kind reads what a transaction is.
+Description: it may be one the ledger has not checked yet. Money in under no
+  category, or under a spending one, is FTK_OTHER.
+*/
 extern FaustusTransactionKind faustus_ledger_transaction_kind(const FaustusChart *chart, const FaustusTransaction *transaction);
 
 /*
@@ -913,7 +919,7 @@ typedef enum FaustusBucketKind {
 Summary: a rule saying how much goes to a virtual account.
 Fields:
   points      FBK_PERCENT: hundredths of a percent
-  weight      FBK_REMAINDER: its share among them
+  weight      FBK_REMAINDER: its share among them; 0 is 1
   own_period  every 0: the budget period
 */
 typedef struct FaustusBucket {
@@ -972,16 +978,28 @@ typedef struct FaustusRules {
 
 /*
 Summary: faustus_waterfall_rules_check says what does not fit: an unknown layer
-  or virtual account, a layer over 100 percent, a missing target.
+  or virtual account, a bucket feeding Unassigned or a closed virtual account, an
+  amount below zero, a layer over 100 percent, a missing target.
 Params: out_index  out, may be NULL; the bucket at fault
+Returns: FF_NONE, FF_RULE_REFERENCE, FF_RULE_AMOUNT, FF_PERCENTAGE_OVER,
+  FF_SAME_PLACE, FF_VIRTUAL_ACCOUNT_UNKNOWN, FF_ACCOUNT_CLOSED or
+  FF_TARGET_MISSING.
 */
 extern FaustusFault faustus_waterfall_rules_check(const FaustusRules *rules, const FaustusChart *chart, uint32 *out_index);
 
-/* Summary: a period's figures for one virtual account. */
+/*
+Summary: a period's figures for one virtual account.
+Fields:
+  before_spending  what it holds at the period's end without this period's
+    spending, what the waterfall moved for the period included
+  divided          what the waterfall has already moved to it for this period
+  spent            what left it this period for spending or investing, refunds
+    taken off
+*/
 typedef struct FaustusFigure {
   NexusUUID     virtual_account;
-  FaustusAmount before_spending; /* balance without this period's spending */
-  FaustusAmount divided;         /* what the waterfall has already moved to it this period */
+  FaustusAmount before_spending;
+  FaustusAmount divided;
   FaustusAmount spent;
 } FaustusFigure;
 
@@ -1009,9 +1027,18 @@ typedef struct FaustusPeriodFigures {
 /* Summary: the accumulator of a period's figures, from the ledger. */
 typedef struct FaustusFigures FaustusFigures;
 
-/* Params: period  a budget period, or an own period for its leftovers */
+/*
+Summary: faustus_figures_create starts the figures of a period.
+Description:
+  A transaction counts in the period of its `period` day, or of its day when it
+  has none. The income is the arrived money on Unassigned of the transactions
+  with FAUSTUS_TRANSACTION_DIVIDE, returned money that of those with
+  FAUSTUS_TRANSACTION_RETURN. Only rules->currency counts.
+Params: period  a budget period, or an own period for its leftovers
+*/
 extern FaustusFigures *faustus_figures_create(NexusDataArena *arena, const FaustusRules *rules, FaustusPeriod period);
 
+/* Returns: FF_NONE, or FF_OVERFLOW with the figures unchanged. */
 extern FaustusFault faustus_figures_add(FaustusFigures *figures, const FaustusTransaction *transaction);
 
 /* Summary: an upcoming bill the period must cover. */
@@ -1025,6 +1052,7 @@ extern const FaustusPeriodFigures *faustus_figures_get(const FaustusFigures *fig
 /* Summary: what one bucket asked and got. */
 typedef struct FaustusBucketShare {
   NexusUUID     bucket;
+  NexusUUID     virtual_account; /* the bucket's */
   FaustusAmount asked;
   FaustusAmount given;
   uint32        flags;
@@ -1033,10 +1061,23 @@ typedef struct FaustusBucketShare {
 /*
 Summary: faustus_waterfall_divide divides a period's money over the buckets.
 Description:
-  The same result whatever order the rules are listed in; never more than
-  income plus returned; what no bucket takes stays undivided.
-Params: out_shares  out; rules->bucket_count of them, in the order of the buckets
-Returns: FF_NONE, FF_OVERFLOW or what rules_check would say.
+  Every minimum is reserved first: when they are more than the money, the higher
+  layer's is filled first, then the higher priority's. Then each layer, the
+  lowest rank first, takes from what those above left. In a layer the higher
+  priority is filled first and equal priorities share in proportion to what they
+  still ask; what is left goes to its remainder buckets by weight. A percentage
+  rounds down and is of the money its layer has, which is without what is
+  reserved for lower layers, or of the income. A remainder's minimum is reserved
+  like any other, and its share comes on top.
+    The same result whatever order the rules are listed in; never more than
+  income plus returned, and nothing when that is below zero; what no bucket
+  takes stays undivided.
+Params: out_shares  out; rules->bucket_count of them, in the order of the
+  buckets. asked is what the rule asks, at least the minimum; of a remainder, what
+  it is given when that is more.
+Returns: FF_NONE, FF_OVERFLOW, or what rules_check would say without a chart.
+Errors: a bucket of the kind FBK_FILL, FBK_BY_DATE or FBK_BILLS panics: they are
+  not built yet.
 */
 extern FaustusFault faustus_waterfall_divide(const FaustusRules *rules, const FaustusPeriodFigures *figures, FaustusBucketShare *out_shares);
 
@@ -1048,7 +1089,14 @@ typedef struct FaustusMove {
 } FaustusMove;
 
 /*
-Summary: the moves that make what was already divided match the shares.
+Summary: faustus_waterfall_difference gives the moves that make what was already
+  divided match the shares.
+Description:
+  One move for each virtual account whose shares add up to other than its
+  divided: from Unassigned, or back to it, in the order of the virtual accounts'
+  IDs.
+Returns: FF_NONE, FF_OVERFLOW, or FF_CAPACITY with out_moves then holding the
+  first `capacity` of them and out_count all.
 */
 extern FaustusFault faustus_waterfall_difference(const FaustusPeriodFigures *figures, const FaustusBucketShare *shares, uint32 share_count,
                                                  FaustusMove *out_moves, uint32 capacity, uint32 *out_count);

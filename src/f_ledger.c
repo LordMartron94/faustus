@@ -2,6 +2,8 @@
 
 #include <faustus.h>
 
+#include "./f_internal.h"
+
 static const FaustusAccount *f_ledger_account_find(const FaustusChart *chart, NexusUUID id) {
   uint32 index;
 
@@ -387,14 +389,9 @@ FaustusFault faustus_ledger_change_check(const FaustusChart *chart, const Faustu
   return fault;
 }
 
-/* A total order of IDs, which breaks ties the same way each time. */
-static boolean f_ledger_id_precedes(NexusUUID first, NexusUUID second) {
-  return first.hi != second.hi ? first.hi < second.hi : first.lo < second.lo;
-}
-
 /* TRUE when an amount of this ID is taken after the bound's: the larger amount first, then the smaller ID. */
 static boolean f_ledger_share_follows(FaustusAmount amount, NexusUUID id, FaustusAmount bound, NexusUUID bound_id) {
-  return amount < bound || (amount == bound && f_ledger_id_precedes(bound_id, id));
+  return amount < bound || (amount == bound && f_id_precedes(bound_id, id));
 }
 
 /* An account whose money may be divided anew in this currency: counted, open and holding it. */
@@ -1175,4 +1172,89 @@ FaustusFault faustus_ledger_paying_change(const FaustusChart *chart, const Faust
   }
 
   return FF_NONE;
+}
+
+/* TRUE when the money lines leave each account with what it had. */
+static boolean f_ledger_accounts_keep(const FaustusTransaction *transaction) {
+  uint32 index;
+  uint32 other;
+
+  for (index = 0u; index < transaction->line_count; index++) {
+    const FaustusLine *line = &transaction->lines[index];
+    uint64             sum  = 0u; /* wraps, so that a transaction not yet checked cannot overflow */
+
+    for (other = 0u; other < transaction->line_count; other++) {
+      const FaustusLine *each = &transaction->lines[other];
+
+      if (nexus_uint128_compare(each->account, line->account) && each->currency == line->currency) {
+        sum += (uint64)each->amount;
+      }
+    }
+
+    if (sum != 0u) {
+      return FALSE;
+    }
+  }
+
+  return TRUE;
+}
+
+FaustusTransactionKind faustus_ledger_transaction_kind(const FaustusChart *chart, const FaustusTransaction *transaction) {
+  boolean is_income_category = FALSE;
+  boolean has_outside        = FALSE;
+  boolean has_other          = !nexus_identity_uuid_is_nil(transaction->refunds);
+  uint64  outside            = 0u; /* wraps, as above */
+  uint32  index;
+  uint32  category;
+
+  for (index = 0u; index < transaction->line_count; index++) {
+    const FaustusLine *line = &transaction->lines[index];
+
+    if (line->account_kind == FAK_OPENING) {
+      return FTK_OPENING;
+    }
+
+    if (line->account_kind == FAK_EXCHANGE) {
+      return FTK_EXCHANGE;
+    }
+
+    has_other = has_other || line->account_kind == FAK_HOLDING || line->account_kind == FAK_WRITE_OFF;
+
+    if (line->account_kind == FAK_DEBT) {
+      has_other = has_other || line->amount > 0;
+    }
+
+    if (line->account_kind != FAK_OUTSIDE) {
+      continue;
+    }
+
+    has_outside = TRUE;
+    outside += (uint64)line->amount;
+
+    for (category = 0u; category < chart->category_count; category++) {
+      if (nexus_uint128_compare(chart->categories[category].id, line->category)) {
+        is_income_category = is_income_category || chart->categories[category].income;
+      }
+    }
+  }
+
+  if (has_other) {
+    return FTK_OTHER;
+  }
+
+  if (has_outside) {
+    if ((int64)outside > 0) {
+      return FTK_EXPENSE;
+    }
+
+    return is_income_category ? FTK_INCOME : FTK_OTHER;
+  }
+
+  for (index = 0u; index < transaction->line_count; index++) {
+    if (transaction->lines[index].account_kind != FAK_MONEY) {
+      return FTK_OTHER;
+    }
+  }
+
+  return f_ledger_accounts_keep(transaction) ? FTK_MOVE : FTK_TRANSFER;
 }

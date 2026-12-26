@@ -43,6 +43,7 @@ const char *faustus_fault_describe(FaustusFault fault) {
       "The refunds would be more than was paid.",
       "Its amount is still an estimate: refund it once it has been debited.",
       "What it corrects is missing or still counts.",
+      "A bucket's amount and minimum are not below zero.",
   };
 
   NEXUS_PROGRAM_PRECONDITION_ALWAYS(fault < FF_COUNT, "faustus: not a fault");
