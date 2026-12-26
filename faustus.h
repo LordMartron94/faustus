@@ -350,13 +350,14 @@ typedef struct FaustusLine {
 } FaustusLine;
 
 /* A transaction's flags. */
-#define FAUSTUS_TRANSACTION_VOID       ((uint32)1u)  /* recorded by mistake; kept, counts for nothing */
-#define FAUSTUS_TRANSACTION_UNEXPECTED ((uint32)2u)  /* a purchase the owner marked unexpected */
-#define FAUSTUS_TRANSACTION_DUPLICATE  ((uint32)4u)  /* saved although it looked like another */
-#define FAUSTUS_TRANSACTION_LATE       ((uint32)8u)  /* dated before a balance check it arrived after */
-#define FAUSTUS_TRANSACTION_DIVIDE     ((uint32)16u) /* its money on Unassigned enters the waterfall */
-#define FAUSTUS_TRANSACTION_DIVISION   ((uint32)32u) /* a move the waterfall made */
-#define FAUSTUS_TRANSACTION_RETURN     ((uint32)64u) /* a move of unspent money back to be divided */
+#define FAUSTUS_TRANSACTION_VOID        ((uint32)1u)   /* recorded by mistake; kept, counts for nothing */
+#define FAUSTUS_TRANSACTION_UNEXPECTED  ((uint32)2u)   /* a purchase the owner marked unexpected */
+#define FAUSTUS_TRANSACTION_DUPLICATE   ((uint32)4u)   /* saved although it looked like another */
+#define FAUSTUS_TRANSACTION_LATE        ((uint32)8u)   /* dated before a balance check it arrived after */
+#define FAUSTUS_TRANSACTION_DIVIDE      ((uint32)16u)  /* its money on Unassigned enters the waterfall */
+#define FAUSTUS_TRANSACTION_DIVISION    ((uint32)32u)  /* a move the waterfall made */
+#define FAUSTUS_TRANSACTION_RETURN      ((uint32)64u)  /* a move of unspent money back to be divided */
+#define FAUSTUS_TRANSACTION_UNEXPLAINED ((uint32)128u) /* a difference a balance check found and the owner booked */
 
 /*
 Summary: one event in the ledger.
@@ -562,7 +563,8 @@ extern FaustusFault faustus_ledger_links_check(const FaustusTransaction *transac
 /*
 Summary: faustus_ledger_check_mark gives a transaction's lines with those a
   matching balance check covers marked: the account's and currency's that moved
-  on or before `through`. A void transaction gets none.
+  on or before `through`. A void transaction gets none, and neither does one that
+  leaves the account as it was, such as a move: the bank has no entry of it.
 Params: out_lines  out; transaction->line_count lines, for the `after` of a change
 Returns: how many it newly marked; 0: nothing to write.
 */
@@ -570,8 +572,11 @@ extern uint32 faustus_ledger_check_mark(const FaustusTransaction *transaction, N
                                         FaustusLine *out_lines);
 
 /*
-Summary: faustus_ledger_entry_late says whether a new transaction moved money of
-  the account and currency on or before the day of their last check.
+Summary: faustus_ledger_entry_late says whether a transaction moved money of the
+  account and currency before the day of their last check, so that the check did
+  not see it if the transaction was entered after. What moved on the day itself
+  may have moved after the check. A void transaction, and one that leaves the
+  account as it was, moved none.
 */
 extern boolean faustus_ledger_entry_late(const FaustusTransaction *transaction, NexusUUID account, FaustusCurrency currency, FaustusDay last_checked);
 
@@ -719,6 +724,57 @@ Params: cursor  in and out; 0 to begin
 Returns: FALSE when there are no more.
 */
 extern boolean faustus_balances_next(const FaustusBalances *balances, uint32 *cursor, FaustusBalanceEntry *out_entry);
+
+/* Summary: a balance check: one money account and currency, against the bank's figure at the end of a day. */
+typedef struct FaustusCheck {
+  NexusUUID       account;
+  FaustusCurrency currency;
+  FaustusDay      day;
+} FaustusCheck;
+
+/*
+Summary: faustus_ledger_balance_check compares the bank's figure with the books.
+Description:
+  A match is a difference of 0: the caller then marks the entries it covers
+  (faustus_ledger_check_mark). A difference is the owner's to resolve: by leaving
+  the account unchecked, or by booking it (faustus_ledger_difference_lines).
+  Nothing is booked here.
+Params:
+  balances        every stored transaction, counted as of check->day
+  bank            what the bank says the account held at the end of that day
+  out_difference  out; the bank's figure less the books'; only on FF_NONE
+Returns: FF_NONE, FF_DAY_FUTURE, FF_ACCOUNT_UNKNOWN, FF_CURRENCY_NOT_HELD or
+  FF_OVERFLOW.
+*/
+extern FaustusFault faustus_ledger_balance_check(const FaustusChart *chart, const FaustusBalances *balances, const FaustusCheck *check,
+                                                 FaustusAmount bank, FaustusDay today, FaustusAmount *out_difference);
+
+/*
+Summary: faustus_ledger_difference_lines gives the lines that book a difference
+  no entry explains: money from Unassigned to the outside world, or from it,
+  under no category, on the day of the check.
+Params:
+  check       one that faustus_ledger_balance_check accepted
+  difference  what it gave, not 0
+  out_lines   out; the account's line first
+Errors: an account that is not in the chart, or a difference of 0, is a
+  programmer error (asserts).
+*/
+extern void faustus_ledger_difference_lines(const FaustusChart *chart, const FaustusCheck *check, FaustusAmount difference, FaustusLine out_lines[2]);
+
+/*
+Summary: faustus_ledger_change_late says whether a write puts onto a checked
+  account an entry that arrives after its check: the caller then marks the
+  transaction FAUSTUS_TRANSACTION_LATE. It is accepted and stays unchecked.
+Params:
+  before  the transaction as stored; NULL for a new one
+  after   as it will be stored
+  checks  the balance checks made, in any order. May be NULL when check_count is 0.
+Returns: TRUE when faustus_ledger_entry_late is true of `after` and not of
+  `before` for one of them.
+*/
+extern boolean faustus_ledger_change_late(const FaustusTransaction *before, const FaustusTransaction *after, const FaustusCheck *checks,
+                                          uint32 check_count);
 
 /*
 Summary: faustus_ledger_move_lines gives the lines of a move between two virtual
