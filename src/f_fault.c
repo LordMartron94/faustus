@@ -37,7 +37,12 @@ const char *faustus_fault_describe(FaustusFault fault) {
       "Only an estimated amount is corrected.",
       "Only money still to leave or arrive is an estimate.",
       "The money has left: its account no longer changes.",
-      "Only a purchase has a paying account to change.",
+      "Only a purchase can be refunded or paid from another account.",
+      "It has a refund: void the refund first.",
+      "A refund is voided and entered again, not changed.",
+      "The refunds would be more than was paid.",
+      "Its amount is still an estimate: refund it once it has been debited.",
+      "What it corrects is missing or still counts.",
   };
 
   NEXUS_PROGRAM_PRECONDITION_ALWAYS(fault < FF_COUNT, "faustus: not a fault");
