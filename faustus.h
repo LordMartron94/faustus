@@ -458,7 +458,10 @@ extern FaustusTransactionKind faustus_ledger_transaction_kind(const FaustusChart
 Summary: faustus_ledger_unassigned_id gives the ID of the built-in virtual
   account for money nothing has claimed. The caller puts it in its chart.
 */
-extern NexusUUID faustus_ledger_unassigned_id(void);
+static NEXUS_MAYBE_UNUSED NexusUUID faustus_ledger_unassigned_id(void) {
+  /* The version digit 8 keeps it apart from every ID a caller makes for a record of its own. */
+  return nexus_uint128_make((uint64)0x8000000000000001u, (uint64)0x0000000000008000u);
+}
 
 /*
 Summary: faustus_ledger_transaction_check says whether a transaction, as it
