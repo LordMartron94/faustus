@@ -1,0 +1,39 @@
+#include <nexus.h>
+#include <blaze.h>
+
+#include <faustus.h>
+
+const char *faustus_fault_describe(FaustusFault fault) {
+  static const char *const sentences[] = {
+      "",
+      "A transaction needs at least two lines.",
+      "The lines of a currency do not add up to zero.",
+      "A line has no amount.",
+      "A currency is not known.",
+      "A line's account is not there.",
+      "A closed account takes no new entries.",
+      "A line on a counted account needs a virtual account.",
+      "Only a line on a counted account has a virtual account.",
+      "A line's virtual account is not there.",
+      "A line's category is not there.",
+      "Only spending and income have a category.",
+      "Only a holding has a quantity.",
+      "A transaction needs a date.",
+      "Only money in an account has a date of its own.",
+      "The ledger holds only what has happened: a date is in the future.",
+      "A void transaction does not change.",
+      "A checked transaction changes only by a correction.",
+      "There is no money account to move it on.",
+      "A rule names something that is not there.",
+      "A layer's percentages are more than 100.",
+      "A rule fills to a target that is not set.",
+      "A rhythm is not valid.",
+      "An amount is too large.",
+      "There is not enough room for the answer.",
+      "An account does not hold that currency.",
+  };
+
+  NEXUS_PROGRAM_PRECONDITION_ALWAYS(fault < FF_COUNT, "faustus: not a fault");
+
+  return sentences[fault];
+}

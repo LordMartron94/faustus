@@ -125,8 +125,9 @@ typedef enum FaustusFault {
   FF_PERCENTAGE_OVER,    /* a layer's percentages exceed 100 */
   FF_TARGET_MISSING,     /* a bucket that fills to a target its account lacks */
   FF_RHYTHM_INVALID,
-  FF_OVERFLOW, /* a figure does not fit 64 bits */
-  FF_CAPACITY, /* the output array is too small; the count says what it needs */
+  FF_OVERFLOW,          /* a figure does not fit 64 bits */
+  FF_CAPACITY,          /* the output array is too small; the count says what it needs */
+  FF_CURRENCY_NOT_HELD, /* a line in a currency its account does not hold */
 
   FF_COUNT
 } FaustusFault;
@@ -254,13 +255,17 @@ typedef enum FaustusAccountKind {
 /*
 Summary: one money account, holding or debt.
 Fields:
-  counted  money of it is divided among virtual accounts; FAK_MONEY only
+  counted     money of it is divided among virtual accounts; FAK_MONEY only
+  currencies  those it holds; NULL with a count of 0: any
 */
 typedef struct FaustusAccount {
   NexusUUID          id;
   FaustusAccountKind kind;
   boolean            counted;
   boolean            closed;
+
+  const FaustusCurrency *currencies;
+  uint32                 currency_count;
 } FaustusAccount;
 
 /* Summary: what money is for. */
