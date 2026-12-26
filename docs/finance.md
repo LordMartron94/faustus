@@ -229,6 +229,13 @@ fault = faustus_waterfall_divide(&rules, faustus_figures_get(figures), shares);
 fault = faustus_waterfall_difference(faustus_figures_get(figures), shares, rules.bucket_count, moves, capacity, &move_count);
 ```
 
+Every minimum is reserved first, then each layer takes from what those above it
+left: by priority, equal priorities in proportion to what they still ask, and
+what is left to the remainder buckets by weight. A percentage is of the money its
+layer has, which is without what is reserved for lower layers, or of the income,
+and rounds down. Every split is `faustus_money_apportion`'s: largest fraction
+first, then the smallest bucket ID.
+
 Confirming a division records each difference as a move from Unassigned, with
 `FAUSTUS_TRANSACTION_DIVISION` and `period` set to the period's first day. That is what
 recalculation later subtracts, and what tells it apart from the owner's own moves.

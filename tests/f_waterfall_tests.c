@@ -436,7 +436,120 @@ static void f_difference_test(void) {
   F_CHECK(count == 2u && f_move_is(&moves[0], 0u, 101u, 25));
 }
 
+#define F_PROPERTY_ROUNDS  4000u
+#define F_PROPERTY_LAYERS  3u
+#define F_PROPERTY_BUCKETS 9u
+
+/* The same numbers on every run: a linear congruential generator. */
+static uint64 f_random(uint64 *state, uint64 below) {
+  *state = (*state * 6364136223846793005u) + 1442695040888963407u;
+
+  return (*state >> 33) % below;
+}
+
+/* A random budget whose percentages fit their layers. */
+static void f_random_rules(uint64 *state, FaustusBucket *buckets, uint32 count) {
+  uint32 points[F_PROPERTY_LAYERS] = {0u, 0u, 0u};
+  uint32 index;
+
+  for (index = 0u; index < count; index++) {
+    uint32            layer = (uint32)f_random(state, F_PROPERTY_LAYERS);
+    FaustusBucketKind kind  = f_random(state, 3u) == 0u ? FBK_REMAINDER : FBK_FIXED;
+
+    if (kind == FBK_FIXED && f_random(state, 2u) == 0u) {
+      kind = FBK_PERCENT;
+    }
+
+    buckets[index]           = f_bucket(index + 1u, layer + 1u, kind, (uint32)f_random(state, 3u));
+    buckets[index].amount    = (FaustusAmount)f_random(state, 5000u);
+    buckets[index].minimum   = f_random(state, 3u) == 0u ? (FaustusAmount)f_random(state, 2000u) : 0;
+    buckets[index].weight    = (uint32)f_random(state, 4u);
+    buckets[index].of_income = f_random(state, 2u) == 0u;
+
+    if (kind == FBK_PERCENT) {
+      buckets[index].points = (uint32)f_random(state, 10001u - points[layer]);
+      points[layer] += buckets[index].points;
+    }
+  }
+}
+
+/*
+Never more than what there is to divide; every unit given or left over, none
+left over beside a remainder bucket; and the same whatever order the rules are
+listed in.
+*/
+static void f_property_test(void) {
+  FaustusLayer       layers[F_PROPERTY_LAYERS];
+  FaustusLayer       turned[F_PROPERTY_LAYERS];
+  FaustusBucket      buckets[F_PROPERTY_BUCKETS];
+  FaustusBucket      shuffled[F_PROPERTY_BUCKETS];
+  FaustusBucketShare shares[F_PROPERTY_BUCKETS];
+  FaustusBucketShare again[F_PROPERTY_BUCKETS];
+
+  uint64 state = 7u;
+  uint32 round;
+  uint32 index;
+  uint32 other;
+
+  for (index = 0u; index < F_PROPERTY_LAYERS; index++) {
+    layers[index]                          = f_layer(index + 1u, index + 1u);
+    turned[F_PROPERTY_LAYERS - 1u - index] = layers[index];
+  }
+
+  for (round = 0u; round < F_PROPERTY_ROUNDS; round++) {
+    uint32               count = 1u + (uint32)f_random(&state, F_PROPERTY_BUCKETS);
+    FaustusPeriodFigures figures;
+    FaustusRules         rules;
+    FaustusAmount        given     = 0;
+    boolean              may_leave = TRUE;
+
+    nexus_memory_object_clear(rules);
+    nexus_memory_object_clear(figures);
+    figures.income   = (FaustusAmount)f_random(&state, 20000u) - 1000;
+    figures.returned = (FaustusAmount)f_random(&state, 500u);
+
+    f_random_rules(&state, buckets, count);
+
+    rules.layers       = layers;
+    rules.layer_count  = F_PROPERTY_LAYERS;
+    rules.buckets      = buckets;
+    rules.bucket_count = count;
+    F_CHECK(faustus_waterfall_divide(&rules, &figures, shares) == FF_NONE);
+
+    for (index = 0u; index < count; index++) {
+      F_CHECK(shares[index].given >= 0 && shares[index].given <= shares[index].asked);
+      given += shares[index].given;
+      may_leave       = may_leave && buckets[index].kind != FBK_REMAINDER;
+      shuffled[index] = buckets[index];
+    }
+
+    F_CHECK(given <= (figures.income + figures.returned > 0 ? figures.income + figures.returned : 0));
+    F_CHECK(may_leave || given == (figures.income + figures.returned > 0 ? figures.income + figures.returned : 0));
+
+    for (index = count - 1u; index > 0u; index--) {
+      FaustusBucket kept = shuffled[index];
+
+      other           = (uint32)f_random(&state, index + 1u);
+      shuffled[index] = shuffled[other];
+      shuffled[other] = kept;
+    }
+
+    rules.layers  = turned;
+    rules.buckets = shuffled;
+    F_CHECK(faustus_waterfall_divide(&rules, &figures, again) == FF_NONE);
+
+    for (index = 0u; index < count; index++) {
+      for (other = 0u; other < count; other++) {
+        if (nexus_uint128_compare(again[other].bucket, shares[index].bucket)) {
+          F_CHECK(again[other].given == shares[index].given && again[other].asked == shares[index].asked);
+        }
+      }
+    }
+  }
+}
+
 int main(void) {
+  f_property_test();
   f_apportion_test();
   f_rules_test();
   f_figures_test();
