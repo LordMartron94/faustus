@@ -26,6 +26,7 @@ typedef struct FaustusDebtState {
   FaustusDay accrued; /* interest runs from here */
   FaustusDay free_on;
   uint32     term_count;
+  boolean    is_runaway; /* it outgrew what can be counted: it is never repaid */
 } FaustusDebtState;
 
 /* The terms in force on a day: the latest from on or before it; before the first, the first. NULL for none. */
@@ -59,44 +60,63 @@ static boolean f_debt_is_due(const FaustusRhythm *rhythm, FaustusDay day) {
   return day >= rhythm->start && f_period_number(rhythm, day, &number) && f_period_occurrence(rhythm, number, &found) && found == day;
 }
 
-/* The interest of an amount over days at a yearly rate. */
-static FaustusFault f_debt_interest_of(FaustusAmount owed, uint32 rate_millionths, int64 days, FaustusAmount *out_interest) {
+/*
+The interest of an amount from one day to another: each stretch at the rate of
+the terms in force in it, rounded once.
+*/
+static FaustusFault f_debt_interest_between(const FaustusDebtTerms *terms, uint32 term_count, FaustusAmount owed, FaustusDay since, FaustusDay until,
+                                            FaustusAmount *out_interest) {
   NexusInt128 scaled = nexus_int128_from_int64(0);
-  boolean     is_exact;
+  FaustusDay  at     = since;
 
-  is_exact = nexus_int128_multiply(nexus_int128_from_int64(owed), nexus_int128_from_int64((int64)rate_millionths), &scaled) &&
-             nexus_int128_multiply(scaled, nexus_int128_from_int64(days), &scaled);
+  for (;;) {
+    const FaustusDebtTerms *in_force = f_debt_terms_at(terms, term_count, at);
+    FaustusDay              next     = until;
+    NexusInt128             part     = nexus_int128_from_int64(0);
+    boolean                 is_exact;
+    uint32                  index;
 
-  if (!is_exact) {
-    return FF_OVERFLOW;
+    if (in_force == NULL || at >= until) {
+      break;
+    }
+
+    for (index = 0u; index < term_count; index++) {
+      next = terms[index].from > at && terms[index].from < next ? terms[index].from : next;
+    }
+
+    is_exact = nexus_int128_multiply(nexus_int128_from_int64(owed), nexus_int128_from_int64((int64)in_force->rate_millionths), &part) &&
+               nexus_int128_multiply(part, nexus_int128_from_int64((int64)next - at), &part) && nexus_int128_add(scaled, part, &scaled);
+
+    if (!is_exact) {
+      return FF_OVERFLOW;
+    }
+
+    at = next;
   }
 
   return f_money_quotient_round(scaled, nexus_int128_from_int64((int64)FAUSTUS_DEBT_MILLIONTHS * FAUSTUS_DEBT_YEAR_DAYS), out_interest);
 }
 
-/* Adds the interest up to a day to what is owed. */
-static FaustusFault f_debt_accrue(FaustusDebtState *state, FaustusDay day) {
-  const FaustusDebtTerms *terms    = f_debt_terms_at(state->terms, state->term_count, day);
-  FaustusAmount           interest = 0;
-  FaustusFault            fault;
+/* Adds the interest up to a day to what is owed, or marks the debt as run away. */
+static void f_debt_accrue(FaustusDebtState *state, FaustusDay day) {
+  FaustusAmount interest = 0;
+  FaustusFault  fault;
 
-  if (terms == NULL || day <= state->accrued) {
-    state->accrued = day > state->accrued ? day : state->accrued;
-
-    return FF_NONE;
+  if (day <= state->accrued) {
+    return;
   }
 
-  fault = f_debt_interest_of(state->owed, terms->rate_millionths, day - state->accrued, &interest);
+  fault = f_debt_interest_between(state->terms, state->term_count, state->owed, state->accrued, day, &interest);
 
   if (fault != FF_NONE || interest > INT64_MAX_VAL - state->owed || interest > INT64_MAX_VAL - state->interest) {
-    return FF_OVERFLOW;
+    state->is_runaway = TRUE;
+
+    return;
   }
 
   state->owed += interest;
   state->interest += interest;
   state->accrued = day;
-
-  return FF_NONE;
 }
 
 /* Takes an amount off what is owed; returns what was not needed. */
@@ -117,44 +137,32 @@ static FaustusAmount f_debt_pay(FaustusDebtState *state, FaustusAmount amount, F
 static FaustusAmount f_debt_required(const FaustusDebtState *state, FaustusDay day) {
   const FaustusDebtTerms *terms = f_debt_terms_at(state->terms, state->term_count, day);
 
-  if (terms == NULL || terms->pause || !f_debt_is_due(&terms->rhythm, day)) {
+  if (terms == NULL || state->is_runaway || terms->pause || !f_debt_is_due(&terms->rhythm, day)) {
     return 0;
   }
 
   return state->lowered > 0 ? state->lowered : terms->payment;
 }
 
-static FaustusFault f_debt_end_find(const FaustusDebtState *start, FaustusDay today, FaustusDay day, FaustusDay *out_free_on);
+static FaustusDay f_debt_end_find(const FaustusDebtState *start, FaustusDay today, FaustusDay day);
 
-/*
-The payment that, after `day`, repays what is owed by `by`, found by halving;
-*out_payment is 0 when none does.
-*/
-static FaustusFault f_debt_payment_find(const FaustusDebtState *start, FaustusDay day, FaustusDay by, FaustusAmount *out_payment) {
+/* The payment that, after `day`, repays what is owed by `by`, found by halving; 0 when none does. */
+static FaustusAmount f_debt_payment_find(const FaustusDebtState *start, FaustusDay day, FaustusDay by) {
   FaustusDebtState trial = *start;
   FaustusAmount    low   = 1;
   FaustusAmount    high  = start->owed;
-  FaustusFault     fault = FF_NONE;
-  FaustusDay       free_on;
   uint32           step;
-
-  *out_payment = 0;
 
   /* A payment of all that is owed and its interest to the end is enough if any is. */
   for (step = 0u; step < 8u; step++) {
     trial.lowered = high;
-    fault         = f_debt_end_find(&trial, day, by, &free_on);
 
-    if (fault != FF_NONE) {
-      return fault;
-    }
-
-    if (free_on != FAUSTUS_DAY_NONE) {
+    if (f_debt_end_find(&trial, day, by) != FAUSTUS_DAY_NONE) {
       break;
     }
 
     if (step == 7u || high > INT64_MAX_VAL / 2) {
-      return FF_NONE;
+      return 0;
     }
 
     high *= 2;
@@ -168,80 +176,104 @@ static FaustusFault f_debt_payment_find(const FaustusDebtState *start, FaustusDa
     }
 
     trial.lowered = middle;
-    fault         = f_debt_end_find(&trial, day, by, &free_on);
 
-    if (fault != FF_NONE) {
-      return fault;
-    }
-
-    if (free_on != FAUSTUS_DAY_NONE) {
+    if (f_debt_end_find(&trial, day, by) != FAUSTUS_DAY_NONE) {
       high = middle;
     } else {
       low = middle + 1;
     }
   }
 
-  *out_payment = high;
+  return high;
+}
 
-  return FF_NONE;
+/* The first day after `after` on which the terms in force ask a payment; FAUSTUS_DAY_NONE when there is none until `until`. */
+static FaustusDay f_debt_next_due(const FaustusDebtState *state, FaustusDay after, FaustusDay until) {
+  FaustusDay first = after + 1;
+
+  for (;;) {
+    const FaustusDebtTerms *terms  = f_debt_terms_at(state->terms, state->term_count, first);
+    FaustusDay              next   = until + 1; /* where later terms take over */
+    FaustusDay              found  = FAUSTUS_DAY_NONE;
+    int64                   number = 0;
+    uint32                  index;
+
+    if (first > until || terms == NULL) {
+      return FAUSTUS_DAY_NONE;
+    }
+
+    for (index = 0u; index < state->term_count; index++) {
+      next = state->terms[index].from > first && state->terms[index].from < next ? state->terms[index].from : next;
+    }
+
+    if (!terms->pause && first <= terms->rhythm.start) {
+      found = terms->rhythm.start;
+    } else if (!terms->pause && terms->rhythm.every != 0u && f_period_number(&terms->rhythm, first, &number) &&
+               f_period_occurrence(&terms->rhythm, number, &found) && found < first && !f_period_occurrence(&terms->rhythm, number + 1, &found)) {
+      found = FAUSTUS_DAY_NONE;
+    }
+
+    if (found != FAUSTUS_DAY_NONE && found >= first && found < next) {
+      return found;
+    }
+
+    first = next;
+  }
 }
 
 /* Runs the required payments alone from the day after `today` until `day`; FAUSTUS_DAY_NONE when it is still owed then. */
-static FaustusFault f_debt_end_find(const FaustusDebtState *start, FaustusDay today, FaustusDay day, FaustusDay *out_free_on) {
+static FaustusDay f_debt_end_find(const FaustusDebtState *start, FaustusDay today, FaustusDay day) {
   FaustusDebtState state = *start;
-  FaustusDay       at;
+  FaustusDay       at    = today;
 
-  *out_free_on = FAUSTUS_DAY_NONE;
+  for (;;) {
+    at = f_debt_next_due(&state, at, day);
 
-  for (at = today + 1; at <= day; at++) {
-    FaustusAmount required = f_debt_required(&state, at);
-    FaustusFault  fault;
-
-    if (required == 0) {
-      continue;
-    }
-
-    fault = f_debt_accrue(&state, at);
-
-    if (fault != FF_NONE) {
-      return fault;
-    }
-
-    (void)f_debt_pay(&state, required, at);
-
-    if (state.owed == 0) {
-      *out_free_on = at;
+    if (at == FAUSTUS_DAY_NONE) {
       break;
     }
+
+    f_debt_accrue(&state, at);
+
+    if (state.is_runaway) {
+      break;
+    }
+
+    (void)f_debt_pay(&state, f_debt_required(&state, at), at);
+
+    if (state.owed == 0) {
+      return at;
+    }
   }
 
-  return FF_NONE;
+  return FAUSTUS_DAY_NONE;
 }
 
-/* Extra money paid on a day, lowering the later payments where the terms say so. */
-static FaustusFault f_debt_extra_pay(FaustusDebtState *state, FaustusAmount amount, FaustusDay day, FaustusAmount *out_left) {
+/* Extra money paid on a day, lowering the later payments where the terms say so; returns what was not needed. */
+static FaustusAmount f_debt_extra_pay(FaustusDebtState *state, FaustusAmount amount, FaustusDay day) {
   const FaustusDebtTerms *terms = f_debt_terms_at(state->terms, state->term_count, day);
   FaustusDay              end   = FAUSTUS_DAY_NONE;
-  FaustusFault            fault = f_debt_accrue(state, day);
+  FaustusAmount           left;
 
-  if (fault == FF_NONE && terms != NULL && terms->extra_lowers_payment) {
-    fault = f_debt_end_find(state, day, day + FAUSTUS_DEBT_HORIZON, &end);
+  f_debt_accrue(state, day);
+
+  if (state->is_runaway) {
+    return amount;
   }
 
-  if (fault != FF_NONE) {
-    return fault;
+  if (terms != NULL && terms->extra_lowers_payment) {
+    end = f_debt_end_find(state, day, day + FAUSTUS_DEBT_HORIZON);
   }
 
-  *out_left = f_debt_pay(state, amount, day);
+  left = f_debt_pay(state, amount, day);
 
   if (end != FAUSTUS_DAY_NONE && state->owed > 0) {
-    FaustusAmount payment = 0;
+    FaustusAmount payment = f_debt_payment_find(state, day, end);
 
-    fault          = f_debt_payment_find(state, day, end, &payment);
     state->lowered = payment > 0 ? payment : state->lowered;
   }
 
-  return fault;
+  return left;
 }
 
 static void f_debt_state_start(FaustusDebtState *state, const FaustusDebtTerms *terms, uint32 term_count, NexusUUID debt, FaustusAmount owed,
@@ -258,7 +290,6 @@ static void f_debt_state_start(FaustusDebtState *state, const FaustusDebtTerms *
 FaustusFault faustus_debt_project(const FaustusDebtTerms *terms, uint32 term_count, FaustusAmount owed, FaustusDay today, const FaustusExtra *extras,
                                   uint32 extra_count, FaustusDebtOutlook *out_outlook) {
   FaustusDebtState state;
-  FaustusFault     fault = FF_NONE;
   FaustusDay       day;
 
   NEXUS_PROGRAM_PRECONDITION_ALWAYS(terms != NULL && term_count > 0u, "faustus: a debt without terms");
@@ -266,23 +297,23 @@ FaustusFault faustus_debt_project(const FaustusDebtTerms *terms, uint32 term_cou
 
   f_debt_state_start(&state, terms, term_count, terms[0].debt, owed, today);
 
-  for (day = today + 1; fault == FF_NONE && state.owed > 0 && day <= today + FAUSTUS_DEBT_HORIZON; day++) {
+  for (day = today + 1; state.owed > 0 && !state.is_runaway && day <= today + FAUSTUS_DEBT_HORIZON; day++) {
     FaustusAmount required = f_debt_required(&state, day);
     uint32        index;
 
     if (required > 0) {
-      fault = f_debt_accrue(&state, day);
+      f_debt_accrue(&state, day);
 
-      if (fault == FF_NONE) {
+      if (!state.is_runaway) {
         (void)f_debt_pay(&state, required, day);
       }
     }
 
-    for (index = 0u; fault == FF_NONE && state.owed > 0 && index < extra_count; index++) {
-      FaustusAmount left = 0;
+    for (index = 0u; state.owed > 0 && !state.is_runaway && index < extra_count; index++) {
+      boolean is_due = extras[index].with_payments ? required > 0 : f_debt_is_due(&extras[index].rhythm, day);
 
-      if (nexus_uint128_compare(extras[index].debt, state.debt) && f_debt_is_due(&extras[index].rhythm, day)) {
-        fault = f_debt_extra_pay(&state, extras[index].amount, day, &left);
+      if (nexus_uint128_compare(extras[index].debt, state.debt) && is_due) {
+        (void)f_debt_extra_pay(&state, extras[index].amount, day);
       }
     }
   }
@@ -290,13 +321,12 @@ FaustusFault faustus_debt_project(const FaustusDebtTerms *terms, uint32 term_cou
   out_outlook->free_on  = state.free_on;
   out_outlook->interest = state.interest;
 
-  return fault;
+  return FF_NONE;
 }
 
 FaustusFault faustus_debt_payment_by(const FaustusDebtTerms *terms, uint32 term_count, FaustusAmount owed, FaustusDay today, FaustusDay by,
                                      FaustusAmount *out_payment) {
   FaustusDebtState state;
-  FaustusFault     fault;
 
   NEXUS_PROGRAM_PRECONDITION_ALWAYS(terms != NULL && term_count > 0u, "faustus: a debt without terms");
   NEXUS_PROGRAM_PRECONDITION_ALWAYS(owed > 0, "faustus: nothing is owed");
@@ -307,19 +337,18 @@ FaustusFault faustus_debt_payment_by(const FaustusDebtTerms *terms, uint32 term_
     by = today + FAUSTUS_DEBT_HORIZON;
   }
 
-  fault = f_debt_payment_find(&state, today, by, out_payment);
+  *out_payment = f_debt_payment_find(&state, today, by);
 
-  return fault == FF_NONE && *out_payment == 0 ? FF_DEBT_UNPAYABLE : fault;
+  return *out_payment == 0 ? FF_DEBT_UNPAYABLE : FF_NONE;
 }
 
 FaustusFault faustus_debt_split(const FaustusDebtTerms *terms, uint32 term_count, FaustusAmount owed, FaustusDay last_paid, FaustusDay paid,
                                 FaustusAmount payment, FaustusAmount *out_interest, FaustusAmount *out_repaid) {
-  const FaustusDebtTerms *in_force = f_debt_terms_at(terms, term_count, paid);
-  FaustusAmount           interest = 0;
-  FaustusFault            fault    = FF_NONE;
+  FaustusAmount interest = 0;
+  FaustusFault  fault    = FF_NONE;
 
-  if (in_force != NULL && owed > 0 && paid > last_paid) {
-    fault = f_debt_interest_of(owed, in_force->rate_millionths, paid - last_paid, &interest);
+  if (owed > 0 && paid > last_paid) {
+    fault = f_debt_interest_between(terms, term_count, owed, last_paid, paid, &interest);
   }
 
   interest      = interest < payment ? interest : payment;
@@ -397,9 +426,9 @@ FaustusFault faustus_debt_order(const FaustusDebtOwed *debts, uint32 debt_count,
       FaustusAmount required = states[index].owed > 0 ? f_debt_required(&states[index], day) : 0;
 
       if (required > 0) {
-        fault = f_debt_accrue(&states[index], day);
+        f_debt_accrue(&states[index], day);
 
-        if (fault == FF_NONE) {
+        if (!states[index].is_runaway) {
           (void)f_debt_pay(&states[index], required, day);
           open -= states[index].owed == 0 ? 1u : 0u;
         }
@@ -411,14 +440,12 @@ FaustusFault faustus_debt_order(const FaustusDebtOwed *debts, uint32 debt_count,
       for (index = 0u; fault == FF_NONE && left > 0 && index < debt_count; index++) {
         FaustusDebtState *state = &states[ranks[index]];
         FaustusAmount     share = pass == 0u && state->overdue < left ? state->overdue : left;
-        FaustusAmount     over  = 0;
 
-        if (state->owed == 0 || share == 0) {
+        if (state->owed == 0 || state->is_runaway || share == 0) {
           continue;
         }
 
-        fault = f_debt_extra_pay(state, share, day, &over);
-        left -= share - over;
+        left -= share - f_debt_extra_pay(state, share, day);
         open -= state->owed == 0 ? 1u : 0u;
       }
     }
