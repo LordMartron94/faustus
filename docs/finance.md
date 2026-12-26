@@ -387,6 +387,26 @@ keeps is the rule, the limits and the day collected through.
   number. The module stores the state of a dismissed one and hides the
   suggestion while it comes back with the same number.
 
+## Reports
+
+For the analytics views. A month means a budget period and money shows when
+spent: a transaction counts by its day.
+
+```c
+faustus_report_year(periods, period_count, today, &stretch);    /* or any two days */
+faustus_report_periods(periods, period_count, stretch, list, capacity, &count);
+report = faustus_report_create(&arena, &chart, list, count, rates, rate_count, currency);
+faustus_report_add(report, &transaction);                       /* each of them */
+faustus_report_next(report, &cursor, &total);
+```
+
+A total is what was spent, or received, in one period on one category, from one
+virtual account and money account, with one party; a caller filters and adds up
+totals to drill down. Comparing with the year before is a second report over
+`faustus_report_year_before(stretch)`. Net worth over time is
+`faustus_wealth_worth` at each period's end, and whether the budget held is
+each period's figures with `faustus_report_held`.
+
 ## Choices made here
 
 These are settled by the design and may be overruled.
