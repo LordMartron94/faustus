@@ -912,7 +912,7 @@ typedef enum FaustusView {
 } FaustusView;
 
 /* Summary: an amount per `from` shown per week, month and so on, by year average. */
-extern FaustusFault faustus_period_view_amount(FaustusAmount amount, const FaustusRhythm *from, FaustusView to, FaustusAmount *out_amount);
+extern FaustusFault faustus_period_view_amount(FaustusAmount amount, const FaustusRhythm *from, FaustusView view, FaustusAmount *out_amount);
 
 /* ---------------------------------------------------------------------------- */
 /* WATERFALL (outline)                                                           */
