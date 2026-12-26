@@ -756,16 +756,41 @@ typedef struct FaustusPeriod {
 } FaustusPeriod;
 
 /*
-Summary: faustus_period_containing gives the budget period a day is in. The last
-  period under an old rule ends the day before the new rule's start day next
-  comes round.
+Summary: faustus_period_containing gives the budget period a day is in.
+Description:
+  A period starts on every occurrence of the rule's rhythm, before its start too:
+  a monthly one that starts on a 31st starts on the last day of a shorter month.
+  A later rule is a change made on its `from`. The period open on that day keeps
+  its first day and ends the day before the new rhythm next comes round, on
+  `from` or later, however long or short that leaves it. A further change before
+  then replaces the earlier one. The first rule's `from` is not read.
 Params: rules  ordered by from, at least one
-Returns: FF_NONE or FF_RHYTHM_INVALID.
+Returns: FF_NONE; FF_RHYTHM_INVALID for a rule that is not every one or more
+  weeks or months; FF_OVERFLOW for a day or period outside the years 0000 to 9999.
 */
 extern FaustusFault faustus_period_containing(const FaustusPeriodRule *rules, uint32 rule_count, FaustusDay day, FaustusPeriod *out_period);
 
-/* Summary: how many periods of a rhythm start within the stretch. */
+/*
+Summary: how many periods of a rhythm start within the stretch.
+Description: none starts before the rhythm's own start; every 0 has none.
+Params: rhythm, stretch  in the years 0000 to 9999, more than a period from their ends
+Errors: a day outside them is a programmer error (asserts).
+*/
 extern uint32 faustus_period_starts(const FaustusRhythm *rhythm, FaustusPeriod stretch);
+
+/*
+Summary: faustus_period_year lists the budget periods that start within 12 months
+  of a day, which is what "a year" means to every rule.
+Description: the day is within; the same day 12 months later is not. To count the
+  open period too, give its first day.
+Params:
+  rules       as faustus_period_containing takes them
+  out_count   out; how many start within the 12 months
+Returns: FF_NONE, FF_RHYTHM_INVALID, FF_OVERFLOW, or FF_CAPACITY, with
+  out_periods then holding the first `capacity` of them and out_count all.
+*/
+extern FaustusFault faustus_period_year(const FaustusPeriodRule *rules, uint32 rule_count, FaustusDay from, FaustusPeriod *out_periods,
+                                        uint32 capacity, uint32 *out_count);
 
 typedef enum FaustusView {
   FV_WEEK,
@@ -776,8 +801,14 @@ typedef enum FaustusView {
   FV_COUNT
 } FaustusView;
 
-/* Summary: an amount per `from` shown per week, month and so on, by year average. */
-extern FaustusFault faustus_period_view_amount(FaustusAmount amount, const FaustusRhythm *from, FaustusView to, FaustusAmount *out_amount);
+/*
+Summary: an amount per `from` shown per week, month and so on, by year average.
+Description: a year is 12 months, 4 quarters, 52 weeks and 364 days, so that a
+  week is 12/52 of a month. Rounded half away from zero. Only what is shown
+  changes: no rule works with the result.
+Returns: FF_NONE, FF_RHYTHM_INVALID or FF_OVERFLOW.
+*/
+extern FaustusFault faustus_period_view_amount(FaustusAmount amount, const FaustusRhythm *from, FaustusView view, FaustusAmount *out_amount);
 
 /* ---------------------------------------------------------------------------- */
 /* WATERFALL (outline)                                                           */
