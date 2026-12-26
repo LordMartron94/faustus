@@ -922,3 +922,310 @@ FaustusFault faustus_waterfall_difference(const FaustusPeriodFigures *figures, c
 
   return count > capacity ? FF_CAPACITY : FF_NONE;
 }
+
+#define FAUSTUS_FORECAST_CAPACITY 64u
+
+/* One virtual account as a forecast carries it from period to period. */
+typedef struct FaustusAhead {
+  NexusUUID     virtual_account;
+  FaustusAmount balance;
+  FaustusAmount given;
+} FaustusAhead;
+
+static int32 f_waterfall_ahead_compare(const void *left, const void *right, void *user_data) {
+  const FaustusAhead *first  = (const FaustusAhead *)left;
+  const FaustusAhead *second = (const FaustusAhead *)right;
+
+  (void)user_data;
+
+  if (nexus_uint128_compare(first->virtual_account, second->virtual_account)) {
+    return 0;
+  }
+
+  return f_id_precedes(first->virtual_account, second->virtual_account) ? -1 : 1;
+}
+
+/* The account's place in the list, which it is added to with nothing. Unassigned is none of them. */
+static FaustusAhead *f_waterfall_ahead_get(NexusDataList *accounts, NexusUUID virtual_account) {
+  FaustusAhead made;
+  uint_large   index;
+
+  for (index = 0u; index < nexus_data_list_length_get(accounts); index++) {
+    FaustusAhead *each = (FaustusAhead *)nexus_data_list_at(accounts, index);
+
+    if (nexus_uint128_compare(each->virtual_account, virtual_account)) {
+      return each;
+    }
+  }
+
+  nexus_memory_object_clear(made);
+  made.virtual_account = virtual_account;
+  (void)nexus_data_list_append(accounts, &made);
+
+  return (FaustusAhead *)nexus_data_list_at(accounts, nexus_data_list_length_get(accounts) - 1u);
+}
+
+/* Takes from each account what its schedules still have to pay through the day, from `from` on. */
+static FaustusFault f_waterfall_ahead_pay(NexusDataArena *arena, NexusDataList *accounts, const FaustusCommitment *commitments,
+                                          uint32 commitment_count, FaustusDay from, FaustusDay through) {
+  FaustusFault fault = FF_NONE;
+  uint32       index;
+
+  for (index = 0u; fault == FF_NONE && index < commitment_count; index++) {
+    const FaustusSchedule *schedule = commitments[index].schedule;
+    FaustusDay             first    = from > commitments[index].since ? from : commitments[index].since;
+    FaustusExpected       *expected = NULL;
+    uint32                 count    = 0u;
+    uint32                 each;
+
+    if (schedule->income || !nexus_identity_uuid_is_nil(schedule->to_account) || nexus_identity_uuid_is_nil(schedule->virtual_account) ||
+        nexus_uint128_compare(schedule->virtual_account, faustus_ledger_unassigned_id())) {
+      continue;
+    }
+
+    first = first > schedule->rhythm.start ? first : schedule->rhythm.start;
+
+    if (first > through) {
+      continue;
+    }
+
+    fault = faustus_schedule_expected(&commitments[index], first, through, NULL, 0u, &count);
+
+    if (fault == FF_CAPACITY) {
+      expected = (FaustusExpected *)nexus_data_arena_allocate(arena, (uint_large)count * NEXUS_SIZEOF(*expected));
+      fault    = faustus_schedule_expected(&commitments[index], first, through, expected, count, &count);
+    }
+
+    for (each = 0u; fault == FF_NONE && expected != NULL && each < count; each++) {
+      FaustusAhead *account = f_waterfall_ahead_get(accounts, schedule->virtual_account);
+
+      account->balance = f_waterfall_clamp(f_waterfall_plus(nexus_int128_from_int64(account->balance), -faustus_schedule_lacking(&expected[each])));
+    }
+  }
+
+  return fault;
+}
+
+/* The figures of a coming period, as the accounts stand when it begins. */
+static FaustusFault f_waterfall_ahead_figures(NexusDataArena *arena, const FaustusRules *rules, const NexusDataList *accounts,
+                                              const FaustusCommitment *commitments, uint32 commitment_count, const FaustusPayment *payments,
+                                              uint32 payment_count, FaustusPeriodFigures *figures) {
+  uint32             count  = (uint32)nexus_data_list_length_get(accounts);
+  FaustusFigure     *made   = (FaustusFigure *)nexus_data_arena_allocate(arena, ((uint_large)count + 1u) * NEXUS_SIZEOF(*made));
+  FaustusCommitment *coming = (FaustusCommitment *)nexus_data_arena_allocate(arena, ((uint_large)commitment_count + 1u) * NEXUS_SIZEOF(*coming));
+  FaustusBill       *bills;
+  FaustusFault       fault;
+  uint32             bill_count = 0u;
+  uint32             index;
+
+  for (index = 0u; index < count; index++) {
+    const FaustusAhead *account = (const FaustusAhead *)nexus_data_list_at_const(accounts, index);
+
+    nexus_memory_object_clear(made[index]);
+    made[index].virtual_account = account->virtual_account;
+    made[index].before_spending = account->balance;
+    made[index].since           = figures->period.first;
+  }
+
+  /* What is still open from before is paid already, or the running period's. */
+  for (index = 0u; index < commitment_count; index++) {
+    coming[index]       = commitments[index];
+    coming[index].since = figures->period.first > coming[index].since ? figures->period.first : coming[index].since;
+  }
+
+  fault = faustus_schedule_bills(coming, commitment_count, payments, payment_count, rules->periods, rules->period_count, figures->period, NULL, 0u,
+                                 &bill_count);
+
+  bills = (FaustusBill *)nexus_data_arena_allocate(arena, ((uint_large)bill_count + 1u) * NEXUS_SIZEOF(*bills));
+
+  if (fault == FF_CAPACITY) {
+    fault = faustus_schedule_bills(coming, commitment_count, payments, payment_count, rules->periods, rules->period_count, figures->period, bills,
+                                   bill_count, &bill_count);
+  }
+
+  figures->accounts      = made;
+  figures->account_count = count;
+  figures->bills         = bills;
+  figures->bill_count    = bill_count;
+
+  return fault;
+}
+
+/* The income of a coming period: the typed one, and the single amounts of its days. */
+static FaustusAmount f_waterfall_ahead_income(FaustusPeriod period, const FaustusSingle *amounts, uint32 amount_count, FaustusAmount income) {
+  NexusInt128 sum = nexus_int128_from_int64(income);
+  uint32      index;
+
+  for (index = 0u; index < amount_count; index++) {
+    if (amounts[index].day >= period.first && amounts[index].day <= period.last) {
+      sum = f_waterfall_plus(sum, amounts[index].amount);
+    }
+  }
+
+  return f_waterfall_clamp(sum);
+}
+
+FaustusFault faustus_waterfall_forecast(const FaustusRules *rules, const FaustusRuleChange *changes, uint32 change_count,
+                                        const FaustusPeriodFigures *now, const FaustusCommitment *commitments, uint32 commitment_count,
+                                        const FaustusPayment *payments, uint32 payment_count, const FaustusSingle *amounts, uint32 amount_count,
+                                        FaustusAmount income, uint32 periods, FaustusForecast *out_forecast, uint32 capacity, uint32 *out_count) {
+  NexusDataArena       arena;
+  NexusDataList       *accounts;
+  FaustusPeriodFigures figures = *now;
+  FaustusFault         fault   = FF_NONE;
+  uint32               count   = 0u;
+  uint32               number;
+  uint32               index;
+
+  nexus_data_arena_initialize(&arena);
+  accounts = nexus_data_list_create_in_arena(&arena, NEXUS_SIZEOF(FaustusAhead), FAUSTUS_FORECAST_CAPACITY);
+
+  for (index = 0u; index < now->account_count; index++) {
+    const FaustusFigure *each = &now->accounts[index];
+
+    f_waterfall_ahead_get(accounts, each->virtual_account)->balance =
+        f_waterfall_clamp(f_waterfall_plus(f_waterfall_plus(nexus_int128_from_int64(each->before_spending), -each->spent), -each->divided));
+  }
+
+  for (number = 0u; fault == FF_NONE && number <= periods; number++) {
+    FaustusRules        ruled;
+    FaustusBucketShare *shares;
+    FaustusMove        *moves;
+    uint32              move_count = 0u;
+    uint32              room;
+
+    if (number > 0u) {
+      fault = faustus_period_containing(rules->periods, rules->period_count, figures.period.last + 1, &figures.period);
+    }
+
+    if (fault != FF_NONE) {
+      break;
+    }
+
+    faustus_rules_at(&arena, rules, changes, change_count, figures.period.first, &ruled);
+
+    if (number > 0u) {
+      /* What moves when the period begins. */
+      for (index = 0u; index < nexus_data_list_length_get(accounts); index++) {
+        FaustusAhead account = *(const FaustusAhead *)nexus_data_list_at(accounts, index);
+        NexusUUID    into    = nexus_identity_uuid_nil();
+
+        if (faustus_waterfall_leftover(&ruled, account.virtual_account, &into) == FL_MOVE && account.balance > 0) {
+          FaustusAhead *kept = f_waterfall_ahead_get(accounts, into);
+
+          kept->balance = f_waterfall_clamp(f_waterfall_plus(nexus_int128_from_int64(kept->balance), account.balance));
+          ((FaustusAhead *)nexus_data_list_at(accounts, index))->balance = 0;
+        }
+      }
+
+      figures.income   = f_waterfall_ahead_income(figures.period, amounts, amount_count, income);
+      figures.returned = 0;
+      fault            = f_waterfall_ahead_figures(&arena, &ruled, accounts, commitments, commitment_count, payments, payment_count, &figures);
+    }
+
+    room   = ruled.bucket_count + (2u * figures.account_count) + 1u;
+    shares = (FaustusBucketShare *)nexus_data_arena_allocate(&arena, (uint_large)room * NEXUS_SIZEOF(*shares));
+    moves  = (FaustusMove *)nexus_data_arena_allocate(&arena, (uint_large)room * NEXUS_SIZEOF(*moves));
+
+    if (fault == FF_NONE) {
+      fault = faustus_waterfall_divide(&ruled, &figures, shares);
+    }
+
+    if (fault == FF_NONE) {
+      fault = faustus_waterfall_leftovers(&ruled, &figures, moves, room, &move_count);
+    }
+
+    if (fault != FF_NONE) {
+      break;
+    }
+
+    for (index = 0u; index < nexus_data_list_length_get(accounts); index++) {
+      ((FaustusAhead *)nexus_data_list_at(accounts, index))->given = 0;
+    }
+
+    for (index = 0u; index < ruled.bucket_count; index++) {
+      FaustusAhead *account = f_waterfall_ahead_get(accounts, shares[index].virtual_account);
+
+      account->given   = f_waterfall_clamp(f_waterfall_plus(nexus_int128_from_int64(account->given), shares[index].given));
+      account->balance = f_waterfall_clamp(f_waterfall_plus(nexus_int128_from_int64(account->balance), shares[index].given));
+    }
+
+    for (index = 0u; index < move_count; index++) {
+      if (!nexus_uint128_compare(moves[index].from, faustus_ledger_unassigned_id())) {
+        FaustusAhead *from = f_waterfall_ahead_get(accounts, moves[index].from);
+
+        from->balance = f_waterfall_clamp(f_waterfall_plus(nexus_int128_from_int64(from->balance), -moves[index].amount));
+      }
+
+      if (!nexus_uint128_compare(moves[index].to, faustus_ledger_unassigned_id())) {
+        FaustusAhead *taker = f_waterfall_ahead_get(accounts, moves[index].to);
+
+        taker->balance = f_waterfall_clamp(f_waterfall_plus(nexus_int128_from_int64(taker->balance), moves[index].amount));
+      }
+    }
+
+    if (nexus_data_list_length_get(accounts) > 1u) {
+      NexusDataArray order =
+          nexus_data_array_view_create(nexus_data_list_at(accounts, 0u), NEXUS_SIZEOF(FaustusAhead), nexus_data_list_length_get(accounts));
+
+      nexus_data_array_sort(&order, f_waterfall_ahead_compare, NULL);
+    }
+
+    /* A coming period's bills are paid within it; the running one shows what it holds now. */
+    if (number > 0u) {
+      fault = f_waterfall_ahead_pay(&arena, accounts, commitments, commitment_count, figures.period.first, figures.period.last);
+    }
+
+    for (index = 0u; fault == FF_NONE && index < nexus_data_list_length_get(accounts); index++) {
+      FaustusAhead        *account = (FaustusAhead *)nexus_data_list_at(accounts, index);
+      const FaustusTarget *target  = f_waterfall_target_find(&ruled, account->virtual_account);
+      FaustusForecast      made;
+
+      nexus_memory_object_clear(made);
+      made.virtual_account = account->virtual_account;
+      made.given           = account->given;
+      made.period          = number;
+      made.missing         = account->balance < 0 ? f_waterfall_clamp(f_waterfall_plus(nexus_int128_from_int64(0), -account->balance)) : 0;
+
+      if (target != NULL && target->by >= figures.period.first && target->by <= figures.period.last && account->balance < target->amount) {
+        made.missing = f_waterfall_clamp(f_waterfall_plus(nexus_int128_from_int64(target->amount), -account->balance));
+      }
+
+      /* Money that returns is taken as spent by the end of a coming period. */
+      if (number > 0u && account->balance > 0 && faustus_waterfall_leftover(&ruled, account->virtual_account, NULL) == FL_RETURN) {
+        account->balance = 0;
+      }
+
+      made.balance = account->balance;
+
+      if (count < capacity) {
+        out_forecast[count] = made;
+      }
+
+      count++;
+    }
+
+    /* The running period's open bills are paid, and what returns is spent, before the next one. */
+    if (number == 0u && fault == FF_NONE) {
+      fault = f_waterfall_ahead_pay(&arena, accounts, commitments, commitment_count, INT64_MIN_VAL, figures.period.last);
+
+      for (index = 0u; index < nexus_data_list_length_get(accounts); index++) {
+        FaustusAhead *account = (FaustusAhead *)nexus_data_list_at(accounts, index);
+
+        if (account->balance > 0 && faustus_waterfall_leftover(&ruled, account->virtual_account, NULL) == FL_RETURN) {
+          account->balance = 0;
+        }
+      }
+    }
+  }
+
+  nexus_data_arena_release(&arena);
+
+  if (fault != FF_NONE) {
+    return fault;
+  }
+
+  *out_count = count;
+
+  return count > capacity ? FF_CAPACITY : FF_NONE;
+}

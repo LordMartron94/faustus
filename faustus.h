@@ -148,6 +148,9 @@ typedef enum FaustusFault {
   FF_HOLDING_SHORT,      /* fewer units of a holding than none */
   FF_LEFTOVER_CHAIN,     /* leftovers moved to an account that does not keep its own */
   FF_NOT_COUNTED,        /* a card, or what pays it, outside the virtual accounts */
+  FF_PERIOD_CLOSED,      /* a closed period does not change */
+  FF_PERIOD_RUNNING,     /* a period is closed once it is over */
+  FF_RULE_PAST,          /* a rule change from a period that is over */
 
   FF_DEBT_OVERPAID,  /* more paid than is owed */
   FF_DEBT_UNPAYABLE, /* no payment finishes the debt by that day */
@@ -1275,6 +1278,137 @@ extern FaustusFault faustus_waterfall_leftovers(const FaustusRules *rules, const
                                                 uint32 capacity, uint32 *out_count);
 
 /* ---------------------------------------------------------------------------- */
+/* CLOSING A PERIOD                                                              */
+/* ---------------------------------------------------------------------------- */
+
+/*
+A closed period is kept by the caller as its figures and shares were when it was
+closed. Nothing divides it again; what reaches it afterwards counts in the open
+period, or shows as an adjustment to it.
+*/
+
+/* Returns: whether a day is in one of the closed periods. */
+extern boolean faustus_closing_is_closed(const FaustusPeriod *closed, uint32 closed_count, FaustusDay day);
+
+/*
+Summary: faustus_closing_check says whether a period may be closed today.
+Returns: FF_NONE; FF_PERIOD_RUNNING for a period that is not over; FF_PERIOD_CLOSED
+  for one that shares a day with a closed period.
+*/
+extern FaustusFault faustus_closing_check(const FaustusPeriod *closed, uint32 closed_count, FaustusPeriod period, FaustusDay today);
+
+/*
+Summary: faustus_closing_route sets the period money to divide counts in, so that
+  a closed period receives none.
+Description:
+  Applies to a transaction with FAUSTUS_TRANSACTION_DIVIDE and arrived money on
+  Unassigned. Late income counts in the period holding today. A rewrite or a
+  correction of income that counted in a closed period keeps counting there, and
+  the difference shows among faustus_closing_adjustments. A correction of income
+  that counted in an open period stays in it when its day is in a closed one.
+Params:
+  before  the transaction as it was stored, or the one `entry` corrects; NULL for
+          a new one
+  entry   in and out; only its period is written
+Returns: FF_NONE, or what faustus_period_containing says.
+*/
+extern FaustusFault faustus_closing_route(const FaustusPeriodRule *rules, uint32 rule_count, const FaustusPeriod *closed, uint32 closed_count,
+                                          const FaustusTransaction *before, FaustusTransaction *entry, FaustusDay today);
+
+/*
+Summary: what has happened to a closed period since it was closed: for a virtual
+  account, what its balance got from it (below zero: more was spent); for
+  Unassigned, how much more income it now has.
+*/
+typedef struct FaustusAdjustment {
+  NexusUUID     virtual_account;
+  FaustusAmount amount;
+} FaustusAdjustment;
+
+/*
+Summary: faustus_closing_adjustments compares a closed period's figures as they
+  were kept with those of the books now.
+Params:
+  kept  the figures when it was closed
+  now   the figures of the same period from every transaction as stored now
+Returns: FF_NONE, FF_OVERFLOW, or FF_CAPACITY with out_adjustments then holding
+  the first `capacity` of them and out_count all; in the order of the IDs, those
+  that changed nothing left out.
+*/
+extern FaustusFault faustus_closing_adjustments(const FaustusPeriodFigures *kept, const FaustusPeriodFigures *now, FaustusAdjustment *out_adjustments,
+                                                uint32 capacity, uint32 *out_count);
+
+/* ---------------------------------------------------------------------------- */
+/* RULE CHANGES                                                                  */
+/* ---------------------------------------------------------------------------- */
+
+typedef enum FaustusRuleKind {
+  FRK_LAYER,
+  FRK_BUCKET,
+  FRK_GOAL, /* a virtual account's target and leftover rule */
+
+  FRK_COUNT
+} FaustusRuleKind;
+
+/*
+Summary: one rule as it is on one side of a change.
+Fields:
+  id        the layer's or bucket's, or the goal's virtual account; set also when
+            the rule is not there
+  layer     FRK_LAYER
+  bucket    FRK_BUCKET
+  target    FRK_GOAL; an amount of 0 is no target
+  leftover  FRK_GOAL; FL_DEFAULT is no choice
+*/
+typedef struct FaustusRuleState {
+  NexusUUID           id;
+  FaustusLayer        layer;
+  FaustusBucket       bucket;
+  FaustusTarget       target;
+  FaustusLeftoverRule leftover;
+  boolean             is_there;
+} FaustusRuleState;
+
+/*
+Summary: a change of the rules that holds from a period on.
+Fields:
+  from     the first day of the first period it holds for
+  order    among changes of the same `from`, the lower came first
+  applied  the current rules have it already; else it is still to come
+*/
+typedef struct FaustusRuleChange {
+  FaustusRuleState before;
+  FaustusRuleState after;
+  FaustusDay       from;
+  uint32           order;
+  FaustusRuleKind  kind;
+  boolean          applied;
+} FaustusRuleChange;
+
+/*
+Summary: faustus_rules_from gives the period a rule change made today applies from.
+Params: day  any day of the period asked for; FAUSTUS_DAY_NONE: the current one
+Returns: FF_NONE, FF_RULE_PAST for a period before the current one, or what
+  faustus_period_containing says.
+*/
+extern FaustusFault faustus_rules_from(const FaustusPeriodRule *rules, uint32 rule_count, FaustusDay day, FaustusDay today, FaustusDay *out_from);
+
+/*
+Summary: faustus_rules_at gives the rules of the period that begins on a day.
+Description:
+  The current rules, with every applied change from a later day taken back, and
+  every one still to come from that day or earlier made. Periods and currency are
+  the current ones. Whether the result fits is faustus_waterfall_rules_check's to
+  say.
+Params:
+  now         the current rules
+  changes     in any order
+  out_rules   out; its arrays are in the arena, those of `now` are not kept
+*/
+extern void faustus_rules_at(NexusDataArena *arena, const FaustusRules *now, const FaustusRuleChange *changes, uint32 change_count, FaustusDay first,
+                             FaustusRules *out_rules);
+
+/* ---------------------------------------------------------------------------- */
 /* SCHEDULES                                                                     */
 /* ---------------------------------------------------------------------------- */
 
@@ -1482,29 +1616,45 @@ extern FaustusFault faustus_schedule_bills(const FaustusCommitment *commitments,
                                            uint32 payment_count, const FaustusPeriodRule *rules, uint32 rule_count, FaustusPeriod period,
                                            FaustusBill *out_bills, uint32 capacity, uint32 *out_count);
 
-/* Summary: what one virtual account gets and keeps in one coming period. */
+/* Summary: what one virtual account gets and keeps in one period of a forecast. */
 typedef struct FaustusForecast {
   NexusUUID     virtual_account;
   FaustusAmount given;
-  FaustusAmount balance; /* at the period's end */
-  FaustusAmount missing; /* what its bills and dated target lack then */
-  uint32        period;  /* 0 is the one after `now` */
+  /* Of period 0, after the moves still to make; of a coming one, at its end. */
+  FaustusAmount balance;
+  FaustusAmount missing; /* below zero, or short of a target whose date is in the period */
+  uint32        period;  /* 0 is `now`'s, 1 the one after it */
 } FaustusForecast;
 
 /*
-Summary: the coming periods under some rules, for the preview of a rule change or
-  a draft.
+Summary: faustus_waterfall_forecast gives the running period and the coming ones
+  under some rules and changes to them, for the preview of a rule change or a
+  draft.
 Description:
-  Each period divides `income` and the amounts on its days. A virtual account
-  whose money returns is taken as fully spent; others pay only their commitments.
+  Each period divides under its own rules (faustus_rules_at). Period 0 divides
+  `now`, and its balance is what the account holds once those moves are made. A
+  coming period divides `income` and the amounts on its days; a virtual account
+  whose money returns is taken as fully spent, leftovers that move are moved, and
+  the others pay only their schedules' occurrences, the ones of `now` still open
+  included.
 Params:
-  now      the running period's figures
-  amounts  assumed single incomes and payments; may be NULL when its count is 0
+  rules        the current rules; their periods say which periods come
+  changes      as faustus_rules_at takes them
+  now          the running period's figures; a preview may put a typed income in
+  payments     what settled occurrences, as faustus_schedule_bills takes them
+  amounts      assumed single incomes (above zero) and costs of the income; may
+               be NULL when its count is 0
+  income       what each coming period receives
+  periods      how many coming periods follow period 0
+  out_forecast out; by period, then in the order of the virtual accounts' IDs
+Returns: FF_NONE, what faustus_waterfall_divide or the schedules say, or
+  FF_CAPACITY with out_count saying how many there are.
 */
-extern FaustusFault faustus_waterfall_forecast(const FaustusRules *rules, const FaustusPeriodRule *period_rules, uint32 period_rule_count,
+extern FaustusFault faustus_waterfall_forecast(const FaustusRules *rules, const FaustusRuleChange *changes, uint32 change_count,
                                                const FaustusPeriodFigures *now, const FaustusCommitment *commitments, uint32 commitment_count,
-                                               const FaustusSingle *amounts, uint32 amount_count, FaustusAmount income, uint32 periods,
-                                               FaustusForecast *out_forecast, uint32 capacity, uint32 *out_count);
+                                               const FaustusPayment *payments, uint32 payment_count, const FaustusSingle *amounts,
+                                               uint32 amount_count, FaustusAmount income, uint32 periods, FaustusForecast *out_forecast,
+                                               uint32 capacity, uint32 *out_count);
 
 /* ---------------------------------------------------------------------------- */
 /* SUBSCRIPTIONS                                                                 */
