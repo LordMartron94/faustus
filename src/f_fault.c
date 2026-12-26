@@ -30,6 +30,8 @@ const char *faustus_fault_describe(FaustusFault fault) {
       "An amount is too large.",
       "There is not enough room for the answer.",
       "An account does not hold that currency.",
+      "A category cannot be under itself.",
+      "Income and spending categories are separate: one is under a category like itself.",
   };
 
   NEXUS_PROGRAM_PRECONDITION_ALWAYS(fault < FF_COUNT, "faustus: not a fault");

@@ -26,16 +26,16 @@ static const FaustusVirtualAccount *f_ledger_virtual_find(const FaustusChart *ch
   return NULL;
 }
 
-static boolean f_ledger_category_has(const FaustusChart *chart, NexusUUID id) {
+static const FaustusCategory *f_ledger_category_find(const FaustusChart *chart, NexusUUID id) {
   uint32 index;
 
   for (index = 0u; index < chart->category_count; index++) {
     if (nexus_uint128_compare(chart->categories[index].id, id)) {
-      return TRUE;
+      return &chart->categories[index];
     }
   }
 
-  return FALSE;
+  return NULL;
 }
 
 static boolean f_ledger_account_holds(const FaustusAccount *account, FaustusCurrency currency) {
@@ -112,7 +112,7 @@ static FaustusFault f_ledger_line_check(const FaustusChart *chart, const Faustus
       return FF_CATEGORY_MISPLACED;
     }
 
-    if (!f_ledger_category_has(chart, line->category)) {
+    if (f_ledger_category_find(chart, line->category) == NULL) {
       return FF_CATEGORY_UNKNOWN;
     }
   }
@@ -161,6 +161,36 @@ static boolean f_ledger_is_balanced(const FaustusTransaction *transaction) {
   }
 
   return TRUE;
+}
+
+FaustusFault faustus_ledger_category_check(const FaustusChart *chart, NexusUUID category) {
+  const FaustusCategory *at = f_ledger_category_find(chart, category);
+  uint32                 step;
+
+  if (at == NULL) {
+    return FF_CATEGORY_UNKNOWN;
+  }
+
+  /* A way up that is longer than the chart goes round. */
+  for (step = 0u; !nexus_identity_uuid_is_nil(at->parent); step++) {
+    const FaustusCategory *above = f_ledger_category_find(chart, at->parent);
+
+    if (above == NULL) {
+      return FF_CATEGORY_UNKNOWN;
+    }
+
+    if (step >= chart->category_count) {
+      return FF_CATEGORY_LOOP;
+    }
+
+    if (above->income != at->income) {
+      return FF_CATEGORY_INCOME;
+    }
+
+    at = above;
+  }
+
+  return FF_NONE;
 }
 
 FaustusFault faustus_ledger_transaction_check(const FaustusChart *chart, const FaustusTransaction *transaction, uint32 *out_line) {

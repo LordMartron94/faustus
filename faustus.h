@@ -128,6 +128,8 @@ typedef enum FaustusFault {
   FF_OVERFLOW,          /* a figure does not fit 64 bits */
   FF_CAPACITY,          /* the output array is too small; the count says what it needs */
   FF_CURRENCY_NOT_HELD, /* a line in a currency its account does not hold */
+  FF_CATEGORY_LOOP,     /* a category under itself */
+  FF_CATEGORY_INCOME,   /* income under spending, or spending under income */
 
   FF_COUNT
 } FaustusFault;
@@ -274,9 +276,13 @@ typedef struct FaustusVirtualAccount {
   boolean   closed;
 } FaustusVirtualAccount;
 
-/* Summary: what money was spent on, or came from. */
+/*
+Summary: what money was spent on, or came from. Categories form a tree
+  (faustus_ledger_category_check).
+*/
 typedef struct FaustusCategory {
   NexusUUID id;
+  NexusUUID parent; /* the category it is under; nil at the top */
   boolean   income; /* money in under it is income */
 } FaustusCategory;
 
@@ -462,6 +468,16 @@ static NEXUS_MAYBE_UNUSED NexusUUID faustus_ledger_unassigned_id(void) {
   /* The version digit 8 keeps it apart from every ID a caller makes for a record of its own. */
   return nexus_uint128_make((uint64)0x8000000000000001u, (uint64)0x0000000000008000u);
 }
+
+/*
+Summary: faustus_ledger_category_check says whether a category stands rightly in
+  the chart's tree: the gate of every write of a category.
+Description:
+  Every category above it is in the chart, none of them twice, and each says of
+  income what the one under it says.
+Returns: FF_NONE, FF_CATEGORY_UNKNOWN, FF_CATEGORY_LOOP or FF_CATEGORY_INCOME.
+*/
+extern FaustusFault faustus_ledger_category_check(const FaustusChart *chart, NexusUUID category);
 
 /*
 Summary: faustus_ledger_transaction_check says whether a transaction, as it

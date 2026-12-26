@@ -365,6 +365,48 @@ static void f_currencies_check(void) {
   F_CHECK(other == euro); /* a refusal writes nothing */
 }
 
+/* Categories form a tree: a top one, one under it, and a second top one for income. */
+static void f_category_rules_check(void) {
+  FaustusCategory categories[3];
+  FaustusChart    chart;
+
+  nexus_memory_object_clear(categories);
+  nexus_memory_object_clear(chart);
+
+  categories[0].id     = f_id(5);
+  categories[1].id     = f_id(6);
+  categories[1].parent = f_id(5);
+  categories[2].id     = f_id(7);
+  categories[2].income = TRUE;
+
+  chart.categories     = categories;
+  chart.category_count = 3u;
+
+  F_CHECK(faustus_ledger_category_check(&chart, f_id(5)) == FF_NONE);
+  F_CHECK(faustus_ledger_category_check(&chart, f_id(6)) == FF_NONE);
+  F_CHECK(faustus_ledger_category_check(&chart, f_id(50)) == FF_CATEGORY_UNKNOWN);
+
+  categories[1].parent = f_id(50);
+  F_CHECK(faustus_ledger_category_check(&chart, f_id(6)) == FF_CATEGORY_UNKNOWN);
+
+  /* Under itself, directly or through another. */
+  categories[1].parent = f_id(6);
+  F_CHECK(faustus_ledger_category_check(&chart, f_id(6)) == FF_CATEGORY_LOOP);
+
+  categories[1].parent = f_id(5);
+  categories[0].parent = f_id(6);
+  F_CHECK(faustus_ledger_category_check(&chart, f_id(5)) == FF_CATEGORY_LOOP);
+  F_CHECK(faustus_ledger_category_check(&chart, f_id(6)) == FF_CATEGORY_LOOP);
+
+  /* Income and spending are separate branches. */
+  categories[0].parent = nexus_identity_uuid_nil();
+  categories[1].parent = f_id(7);
+  F_CHECK(faustus_ledger_category_check(&chart, f_id(6)) == FF_CATEGORY_INCOME);
+
+  categories[1].income = TRUE;
+  F_CHECK(faustus_ledger_category_check(&chart, f_id(6)) == FF_NONE);
+}
+
 static void f_faults_check(void) {
   uint32 fault;
 
@@ -380,6 +422,7 @@ int main(void) {
   f_faults_check();
   f_transaction_rules_check();
   f_change_rules_check();
+  f_category_rules_check();
   f_balances_check();
 
   return 0;
