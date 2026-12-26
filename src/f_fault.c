@@ -43,6 +43,9 @@ const char *faustus_fault_describe(FaustusFault fault) {
       "The refunds would be more than was paid.",
       "Its amount is still an estimate: refund it once it has been debited.",
       "What it corrects is missing or still counts.",
+      "Nothing is still to pay of this expected payment.",
+      "That transaction does not pay this schedule: another account, currency or direction.",
+      "The transaction does not hold that much beside what it already settles.",
   };
 
   NEXUS_PROGRAM_PRECONDITION_ALWAYS(fault < FF_COUNT, "faustus: not a fault");

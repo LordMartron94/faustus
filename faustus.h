@@ -141,6 +141,9 @@ typedef enum FaustusFault {
   FF_REFUND_OVER,        /* the refunds of a purchase would pass what was paid */
   FF_STILL_ESTIMATED,    /* a refund of a purchase whose amount is still a guess */
   FF_CORRECTS_LIVE,      /* a correction of a transaction that is missing or still counts */
+  FF_NOT_OPEN,           /* nothing is still to pay of the occurrence */
+  FF_SETTLE_UNFIT,       /* a transaction that does not pay the schedule */
+  FF_SETTLE_OVER,        /* more settled than the transaction holds unlinked */
 
   FF_COUNT
 } FaustusFault;
@@ -1058,7 +1061,7 @@ extern FaustusFault faustus_waterfall_leftovers(const FaustusRules *rules, const
                                                 uint32 capacity, uint32 *out_count);
 
 /* ---------------------------------------------------------------------------- */
-/* SCHEDULES (outline)                                                           */
+/* SCHEDULES                                                                     */
 /* ---------------------------------------------------------------------------- */
 
 typedef enum FaustusWeekendShift {
@@ -1072,11 +1075,16 @@ typedef enum FaustusWeekendShift {
 /*
 Summary: something that repeats.
 Fields:
-  to_account  a transfer's receiving account; else nil
-  amount      above zero; from account to to_account or the outside
-  income      money comes in to account instead
-  end         last day it may fall on, or FAUSTUS_DAY_NONE
-  count       how many times, or 0
+  to_account       a transfer's receiving account; else nil
+  virtual_account  whose money it is, on a counted account; nil: Unassigned
+  category         nil for none; unused by a transfer
+  rhythm           its occurrences are numbered from rhythm.start, the first; every
+                   one or more
+  amount           above zero; from account to to_account or the outside
+  income           money comes in to account instead; not with a to_account
+  end              the last day the rhythm may name, or FAUSTUS_DAY_NONE
+  count            how many times, or 0 for no limit
+  estimated        the amount is a guess: a payment of another amount settles it too
 */
 typedef struct FaustusSchedule {
   NexusUUID id;
@@ -1097,17 +1105,27 @@ typedef struct FaustusSchedule {
   boolean             income;
 } FaustusSchedule;
 
-/* Summary: a schedule's amount from a day on. */
+/* Summary: a schedule's amount from a day on. It may be ahead. */
 typedef struct FaustusPrice {
   FaustusDay    from;
   FaustusAmount amount;
 } FaustusPrice;
 
 /*
-Summary: one occurrence: open while settled is below amount and not skipped.
+Summary: one occurrence: an expected payment.
+Description:
+  Open while something of it is still to pay (faustus_schedule_lacking).
+  As an entry of FaustusCommitment.kept it is what the caller stores of an
+  occurrence: there a day of FAUSTUS_DAY_NONE and an amount of 0 say "as the
+  schedule has it", so that a later price or weekend rule still reaches it.
 Fields:
-  due  the rhythm's day, which names the occurrence
-  day  when it is expected, after the weekend shift or a change to it alone
+  due      the rhythm's day, which names the occurrence
+  day      when it is expected: due after the weekend shift, or as changed
+  amount   what is expected
+  settled  how much of it has been paid
+  skipped  it will not be paid
+  closed   nothing more is due, however much was settled: the owner paid another
+           amount once, or an estimate came to less
 */
 typedef struct FaustusExpected {
   NexusUUID     schedule;
@@ -1116,13 +1134,24 @@ typedef struct FaustusExpected {
   FaustusAmount amount;
   FaustusAmount settled;
   boolean       skipped;
+  boolean       closed;
 } FaustusExpected;
+
+/* Summary: what is still to pay of an occurrence; 0 when it is settled or skipped. */
+static NEXUS_MAYBE_UNUSED FaustusAmount faustus_schedule_lacking(const FaustusExpected *expected) {
+  if (expected->skipped || expected->closed || expected->settled >= expected->amount) {
+    return 0;
+  }
+
+  return expected->amount - expected->settled;
+}
 
 /*
 Summary: a schedule with what has happened to it.
 Fields:
-  kept  the occurrences the caller stores: changed, skipped or settled, in part
-        or whole; each replaces the one with its `due`
+  prices  in any order; before the first one the schedule's own amount holds
+  kept    the occurrences the caller stores: changed, skipped or settled, in part
+          or whole; each replaces the one with its `due`
 */
 typedef struct FaustusCommitment {
   const FaustusSchedule *schedule;
@@ -1133,11 +1162,76 @@ typedef struct FaustusCommitment {
 } FaustusCommitment;
 
 /*
-Summary: the occurrences due within from..through, earliest first.
-Returns: FF_NONE, FF_RHYTHM_INVALID or FF_CAPACITY.
+Summary: faustus_schedule_check says whether a schedule can be followed.
+Returns: FF_NONE; FF_RHYTHM_INVALID for every 0, a start outside the years 0000
+  to 9999 or an end before it; FF_AMOUNT_ZERO for an amount of 0 or less;
+  FF_SAME_PLACE for a transfer to its own account or one that is income.
+*/
+extern FaustusFault faustus_schedule_check(const FaustusSchedule *schedule);
+
+/*
+Summary: faustus_schedule_expected lists the occurrences due within from..through,
+  earliest first.
+Description:
+  A day the rhythm names, not the shifted one, decides what is within, and what
+  `end` allows. A kept occurrence within is listed even when the rhythm no longer
+  names its due, since it happened.
+Returns: FF_NONE, what faustus_schedule_check says, FF_OVERFLOW for a from or
+  through outside the calendar, or FF_CAPACITY with out_count saying how many
+  there are.
 */
 extern FaustusFault faustus_schedule_expected(const FaustusCommitment *commitment, FaustusDay from, FaustusDay through, FaustusExpected *out_expected,
                                               uint32 capacity, uint32 *out_count);
+
+/* The lines of a schedule's payment. */
+#define FAUSTUS_SCHEDULE_LINES 2u
+
+/*
+Summary: faustus_schedule_lines gives the lines of paying (or receiving) a
+  schedule's amount on a day, for the one action that settles.
+Description:
+  A counted account's line takes the schedule's virtual account, or Unassigned
+  when it names none. The money has moved on that day.
+Returns: FF_NONE, or FF_ACCOUNT_UNKNOWN when the chart lacks an account. The
+  ledger's own checks still apply to the transaction made of them.
+Errors: an amount of zero or less is a programmer error (asserts).
+*/
+extern FaustusFault faustus_schedule_lines(const FaustusSchedule *schedule, const FaustusChart *chart, FaustusAmount amount, FaustusDay day,
+                                           FaustusLine out_lines[FAUSTUS_SCHEDULE_LINES]);
+
+/*
+Summary: faustus_schedule_paid gives how much a transaction pays of a schedule:
+  what its money lines on the schedule's account say, in its currency and
+  direction (and into to_account for a transfer); 0 when it does not fit, a void
+  one among them.
+*/
+extern FaustusAmount faustus_schedule_paid(const FaustusSchedule *schedule, const FaustusTransaction *transaction);
+
+/*
+Summary: faustus_schedule_settle_check says whether `amount` of a transaction may
+  settle an occurrence.
+Params: linked  how much of the transaction already settles other occurrences
+Returns: FF_NONE; FF_NOT_OPEN when nothing is still to pay; FF_SETTLE_UNFIT when
+  the transaction does not pay this schedule; FF_SETTLE_OVER when it does not
+  hold that amount beside what is linked.
+Errors: an amount of zero or less is a programmer error (asserts).
+*/
+extern FaustusFault faustus_schedule_settle_check(const FaustusSchedule *schedule, const FaustusExpected *expected,
+                                                  const FaustusTransaction *transaction, FaustusAmount linked, FaustusAmount amount);
+
+/* How far from its day a transaction may be to look like an occurrence's payment. */
+#define FAUSTUS_SCHEDULE_MATCH_DAYS 5
+
+/*
+Summary: faustus_schedule_match says whether a transaction looks like it settles
+  an open occurrence, for a proposed link.
+Description:
+  It pays the schedule (faustus_schedule_paid), is within
+  FAUSTUS_SCHEDULE_MATCH_DAYS of the expected day, names no other party, and is
+  what is still to pay; or within a quarter of it when the amount is estimated or
+  both name the same party.
+*/
+extern boolean faustus_schedule_match(const FaustusSchedule *schedule, const FaustusExpected *expected, const FaustusTransaction *transaction);
 
 /*
 Summary: the bills due up to a day with what each still lacks, the money of a
@@ -1169,9 +1263,6 @@ extern FaustusFault faustus_waterfall_forecast(const FaustusRules *rules, const 
                                                const FaustusPeriodFigures *now, const FaustusCommitment *commitments, uint32 commitment_count,
                                                const FaustusSingle *amounts, uint32 amount_count, FaustusAmount income, uint32 periods,
                                                FaustusForecast *out_forecast, uint32 capacity, uint32 *out_count);
-
-/* Summary: whether a transaction looks like it settles the occurrence. */
-extern boolean faustus_schedule_match(const FaustusSchedule *schedule, const FaustusExpected *expected, const FaustusTransaction *transaction);
 
 /* Summary: a subscription's terms. */
 typedef struct FaustusSubscription {

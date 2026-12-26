@@ -247,15 +247,25 @@ transaction has `FAUSTUS_TRANSACTION_DIVIDE`; `period` counts it towards another
 
 ## Schedules
 
+A `FaustusCommitment` is a schedule with its price history and the occurrences the
+module keeps. It keeps of an occurrence only what was done to it: a changed day or
+amount, how much was paid, that it was skipped or needs no more. A day or amount
+left out follows the schedule, so a price entered ahead still reaches it.
+
 ```c
-fault = faustus_schedule_expected(&commitment, today, today + 62, expected, capacity, &count);
+fault = faustus_schedule_expected(&commitment, today - 31, today + 62, expected, capacity, &count);
+owed  = faustus_schedule_lacking(&expected[0]); /* 0: settled or skipped */
 ```
 
-A `FaustusCommitment` is a schedule with its price history and the occurrences the
-module stores: it stores one once the owner changes, skips or settles it, or the
-daily run brings it due. The forecast and the runway take the same commitments.
-`faustus_schedule_bills` turns them into what cover the bills still misses. Settling is an ordinary transaction; the link between
-the two is the module's record.
+One action settles: `faustus_schedule_lines` gives the lines of the payment, the
+module records them as any transaction, and links it to the occurrence after
+`faustus_schedule_settle_check`. A transaction entered by itself is offered when
+`faustus_schedule_match` says it looks like the payment. The links are the
+module's: what is settled is what `faustus_schedule_paid` still gives of the
+linked transactions, so a voided one opens its occurrence again.
+
+The forecast and the runway take the same commitments, and
+`faustus_schedule_bills` turns them into what cover the bills still misses.
 
 ## Wealth, debts, runway, suggestions
 
