@@ -1,0 +1,240 @@
+# Finance rules: how a caller uses them
+
+This is the usage-first design of Faustus's finance API. The declarations are in
+[faustus.h](../faustus.h). The caller in every example is the Sovereign finance
+module, which adapts Faustus to the Sovereign host: it keeps the records, takes
+the operations and draws the screens.
+
+The ledger is designed in full. Periods, the waterfall, schedules, wealth, debts,
+runway and suggestions are outlined: their signatures say what each takes and
+returns, and the change that builds one may add fields to its structs. None of
+them may need a new field on a transaction or a line.
+
+## Who owns what
+
+Faustus keeps no records and no state of its own. It takes plain structs, and
+writes its answers into memory the caller owns. The one thing with a lifetime is
+an accumulator, such as `FaustusBalances`, which lives in the caller's arena.
+
+| The module keeps | Faustus gets |
+|---|---|
+| Parties, names, categories' names and suggestions, account details, bank references, notes | nothing |
+| Money accounts, holdings, debts | a `FaustusAccount` each |
+| Virtual accounts, categories | a `FaustusVirtualAccount`, a `FaustusCategory` each |
+| Transactions and their lines | `FaustusTransaction`, filled from its rows |
+| Balance checks | nothing: a check is a comparison and a mark on lines |
+| Rules, targets, schedules, terms, valuations | the matching struct |
+
+The module stores each field of a `FaustusLine` and a `FaustusTransaction` and
+nothing derived from them: no balance, no kind of transaction, no "pending".
+
+Money is a whole number of the currency's smallest unit (`FaustusAmount`, an
+`int64`). Nothing is a float. The module turns the operations' decimal strings
+and date texts into numbers, and UUID texts into `NexusUUID`, with Nexus:
+`nexus_strings_decimal_parse` at the scale of
+`faustus_money_currency_digits`, `nexus_time_date_parse` followed by
+`nexus_time_date_to_days` (a `FaustusDay` is that number), and
+`nexus_identity_uuid_parse`.
+
+A positive amount means the account gets more. An expense takes from a money
+account (negative) and adds to the outside world (positive), so the lines of a
+transaction add up to zero in each currency.
+
+## The module's chart
+
+At `load`, the module describes what exists:
+
+```c
+FaustusChart chart;
+
+chart.accounts              = module_accounts;  /* money, holdings, debts */
+chart.account_count         = module_account_count;
+chart.virtual_accounts      = module_virtual_accounts; /* Unassigned included */
+chart.virtual_account_count = module_virtual_account_count;
+chart.categories            = module_categories;
+chart.category_count        = module_category_count;
+```
+
+Unassigned is a virtual account like the others, with the fixed ID of
+`faustus_ledger_unassigned_id()`.
+
+## An operation: record a purchase
+
+A purchase of EUR 23.50 at a shop, paid from the current account, debited later:
+
+```c
+FaustusLine        lines[2];
+FaustusTransaction purchase;
+FaustusFault       fault;
+uint32             line;
+
+lines[0] = faustus_ledger_line_money(current_account, groceries, euro, -2350, FAUSTUS_DAY_NONE); /* still to leave */
+lines[1] = faustus_ledger_line_other(FAK_OUTSIDE, nexus_identity_uuid_nil(), food, euro, 2350);
+
+faustus_ledger_transaction_init(&purchase, id, bought, lines, 2);
+purchase.party = shop;
+
+fault = faustus_ledger_change_check(&chart, NULL, &purchase, today, &line);
+if (fault != FF_NONE) {
+  return sovereign_transaction_refuse(host, transaction, faustus_fault_describe(fault));
+}
+/* record_create, then append the rows */
+```
+
+Build lines and transactions with these functions rather than field by field: a
+zeroed day is 1970-01-01, not `FAUSTUS_DAY_NONE`. A chart, and every accumulator,
+holds one owner's books; which owner a record is of is the module's to keep.
+
+Every write of the ledger goes through `faustus_ledger_change_check`: it takes the
+transaction as stored (`NULL` for a new one) and as it would be stored.
+
+- **Tick off** the debit: copy the stored transaction, set `lines[0].moved`, check,
+  store. A foreign estimate is corrected first with
+  `faustus_ledger_estimate_correct`.
+- **Edit** an unchecked purchase, or change its paying account: the same call.
+- **Void:** the same call with `FAUSTUS_TRANSACTION_VOID` set.
+- **Correct a checked transaction:** void it, and add the right one with
+  `corrects` set to the old ID. Both are checked, in one operation.
+- **Refund:** `faustus_ledger_refund_lines` gives lines back to the purchase's
+  categories and virtual accounts; the new transaction sets `refunds`.
+
+A **transfer** is money lines on two accounts, each side with its own `moved`
+day, from `faustus_ledger_transfer_lines`; between the two days the money is in
+transit, which the balances show as pending. A **currency
+exchange** adds two `FAK_EXCHANGE` lines so each currency adds up to zero. An
+**opening balance** is a money line into Unassigned against `FAK_OPENING`.
+
+A **move** is two lines per money account, so no account balance changes. The
+owner names virtual accounts only, so Faustus picks the accounts:
+
+```c
+FaustusLine lines[MODULE_MOVE_LINES];
+uint32      count;
+
+fault = faustus_ledger_move_lines(balances, holiday_from, holiday_to, amount, euro,
+                                  today, lines, MODULE_MOVE_LINES, &count);
+```
+
+## Balances
+
+Balances are computed from the transactions:
+
+```c
+FaustusBalances *balances = faustus_balances_create(arena, today);
+
+for (i = 0; i < count; i++) {
+  module_transaction_read(i, &transaction, lines); /* from Forma rows */
+  fault = faustus_balances_add(balances, &transaction);
+}
+
+in_bank   = faustus_balances_account(balances, current_account, euro);
+set_aside = faustus_balances_virtual(balances, groceries, euro);
+at_bank   = faustus_balances_share(balances, current_account, groceries, euro);
+```
+
+`faustus_balances_remove` takes a transaction out again, so an edit is
+remove-then-add and needs no pass over the ledger. The account view's running
+balance is `faustus_balances_account` read after each add, in date order.
+
+`faustus_balances_next` lists every (account, virtual account, currency) with
+money. The "to move at the bank" list is its entries with a negative share on a
+money account that is not a card: a card's share is negative until collected.
+
+The rule that virtual accounts add up to the money in counted accounts, plus what
+is in transit, minus what is still to leave, holds by construction: every counted
+line names one virtual account, and `transaction_check` refuses a line that does
+not.
+
+## Checks
+
+- **Balance check:** build balances as of the check day and compare
+  `faustus_balances_account` with the typed figure. On a match, call
+  `faustus_ledger_check_mark` on each transaction and write those it marked
+  through the change check. On a mismatch the
+  owner may book the difference, an ordinary two-line transaction from
+  Unassigned.
+- **A late entry:** `faustus_ledger_entry_late` says whether a new transaction is
+  dated before an account's last check; the module sets `FAUSTUS_TRANSACTION_LATE`.
+- **A likely duplicate:** `faustus_ledger_duplicate_check` against each
+  transaction around that day.
+- **The module's `check`** (start, nightly, restore): run
+  `faustus_ledger_transaction_check` on every transaction, and append the fault's
+  description with the transaction's title.
+
+## Previews
+
+A preview is the same function called on rules or records that are not stored.
+
+```c
+faustus_waterfall_divide(&current_rules, &figures, before);
+faustus_waterfall_divide(&changed_rules, &figures, after);
+```
+
+The budget preview shows `before` beside `after`. A draft is the module's list of
+changes laid over a copy of the rules; `faustus_waterfall_rules_check` marks what
+no longer fits. A change of start day is previewed with
+`faustus_period_containing` on the longer list of period rules. A debt "what if"
+is `faustus_debt_project` with extra payments that are not saved.
+
+## Periods and the waterfall
+
+The waterfall needs figures of a period: the income to divide, and per virtual
+account its balance before this period's spending and what the waterfall has
+already moved. Faustus collects them from the same transactions:
+
+```c
+FaustusFigures *figures = faustus_figures_create(arena, &rules, period);
+
+/* every transaction, as for balances */
+fault = faustus_figures_add(figures, &transaction);
+
+fault = faustus_waterfall_divide(&rules, faustus_figures_get(figures), shares);
+fault = faustus_waterfall_difference(faustus_figures_get(figures), shares, rules.bucket_count, moves, capacity, &move_count);
+```
+
+Confirming a division records each difference as a move from Unassigned, with
+`FAUSTUS_TRANSACTION_DIVISION` and `period` set to the period's first day. That is what
+recalculation later subtracts, and what tells it apart from the owner's own moves.
+Income enters the waterfall when its money line is on Unassigned and the
+transaction has `FAUSTUS_TRANSACTION_DIVIDE`; `period` counts it towards another period.
+
+## Schedules
+
+```c
+fault = faustus_schedule_expected(&commitment, today, today + 62, expected, capacity, &count);
+```
+
+A `FaustusCommitment` is a schedule with its price history and the occurrences the
+module stores: it stores one once the owner changes, skips or settles it, or the
+daily run brings it due. The forecast and the runway take the same commitments.
+`faustus_schedule_bills` turns them into what cover the bills still misses. Settling is an ordinary transaction; the link between
+the two is the module's record.
+
+## Wealth, debts, runway, suggestions
+
+- **Holdings** are accounts. A line on one carries the money that moved and the
+  `quantity` bought or sold; a split is a line with a quantity and no amount.
+  `faustus_wealth_worth` adds money, the latest valuations and debts. A listed thing,
+  such as a car, is a holding of quantity 1.
+- **Debts** are accounts whose balance is negative when the owner owes. A payment
+  is money out, the debt up, and interest to the outside world under an expense
+  category; `faustus_debt_split` proposes the split. A write-off is a debt line
+  against `FAK_WRITE_OFF`.
+- **Runway:** `faustus_runway_project` over a scenario the module fills.
+- **Suggestions:** one function per rule, each returning figures and a `state`
+  number. The module stores the state of a dismissed one and hides the
+  suggestion while it comes back with the same number.
+
+## Choices made here
+
+These are settled by the design and may be overruled.
+
+- Money in transit and still-to-leave are not accounts: a money line without a
+  `moved` day, or with a later one, is pending.
+- A chart is one owner's books, so lines add up per currency and owner. A
+  payment between two owners would be one transaction in each.
+- A transaction's kind (expense, transfer, move) is read from its lines, not
+  stored.
+- A correction is a void plus a new transaction that names the old one.
+- A move picks the money accounts holding the most of the source first.
+- A likely duplicate is the same account and amount within 3 days.

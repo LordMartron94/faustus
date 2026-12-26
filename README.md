@@ -1,6 +1,8 @@
 # Faustus
 
-Faustus is a financial forecasting library. Its handwritten C interface is
+Faustus is a finance library: the rules of personal finance, and financial
+forecasting. The finance rules are designed, not yet built: see
+[how a caller uses them](docs/finance.md). Its handwritten C interface is
 [faustus.h](faustus.h); its handwritten Python package lives in [python](python).
 The runtime dependencies are Nexus, Echo, and Blaze. No binding generator,
 Python development headers, or NumPy dependency is required.
