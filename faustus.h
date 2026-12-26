@@ -1772,11 +1772,17 @@ typedef struct FaustusDebtTerms {
   boolean       extra_lowers_payment;
 } FaustusDebtTerms;
 
-/* Summary: money paid on top, once (rhythm.every 0) or again and again. */
+/*
+Summary: money paid on top, once (rhythm.every 0) or again and again.
+Fields:
+  with_payments  paid on each day the terms ask a payment, so not in a pause;
+    rhythm is not read
+*/
 typedef struct FaustusExtra {
   NexusUUID     debt;
   FaustusRhythm rhythm;
   FaustusAmount amount;
+  boolean       with_payments;
 } FaustusExtra;
 
 typedef struct FaustusDebtOutlook {
@@ -1789,8 +1795,8 @@ Summary: faustus_debt_project gives when a debt is repaid and what interest it
   costs on the way.
 Description:
   Payments fall on the days of the terms in force that are after today. Interest
-  runs by the day (a year of 365) on what is owed, at the rate in force, and is
-  added, rounded half away from zero, at each payment. Extras of another debt
+  runs by the day (a year of 365) on what is owed, each day at the rate of the
+  terms in force on it, and is added, rounded half away from zero, at each payment. Extras of another debt
   are passed over, and so are those of today or before. Nothing is ever assumed
   forgiven.
 Params:
@@ -1812,8 +1818,8 @@ extern FaustusFault faustus_debt_payment_by(const FaustusDebtTerms *terms, uint3
 
 /*
 Summary: the proposed interest and repayment of a payment: the interest of the
-  days since last_paid, at the rate in force when paid, and never more than the
-  payment. The owner may change it.
+  days since last_paid, each at the rate of the terms in force on it, and never
+  more than the payment. The owner may change it.
 */
 extern FaustusFault faustus_debt_split(const FaustusDebtTerms *terms, uint32 term_count, FaustusAmount owed, FaustusDay last_paid, FaustusDay paid,
                                        FaustusAmount payment, FaustusAmount *out_interest, FaustusAmount *out_repaid);

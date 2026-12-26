@@ -64,6 +64,27 @@ static void f_debt_test_split(void) {
   F_CHECK(interest == 500 && repaid == 0);
 }
 
+/* A rate runs from the day of its terms: 31 days at 12% and 28 at 6% are 10.19 and 4.60, rounded once. */
+static void f_debt_test_rate_change(void) {
+  FaustusDebtTerms   terms[2];
+  FaustusDebtOutlook outlook;
+  FaustusAmount      interest = 0;
+  FaustusAmount      repaid   = 0;
+
+  terms[0]       = f_terms(F_DEBT, f_day(2026, 1, 1), 10000, F_RATE);
+  terms[1]       = f_terms(F_DEBT, f_day(2026, 2, 1), 0, F_RATE / 2u);
+  terms[1].pause = TRUE;
+  F_CHECK(faustus_debt_split(terms, 2u, 100000, f_day(2026, 1, 1), f_day(2026, 3, 1), 10000, &interest, &repaid) == FF_NONE);
+  F_CHECK(interest == 1479 && repaid == 8521);
+
+  /* The same across a pause: interest runs through it, at its own rate. */
+  terms[0]       = f_terms(F_DEBT, f_day(2026, 3, 1), 200000, F_RATE / 2u);
+  terms[1]       = f_terms(F_DEBT, f_day(2026, 1, 1), 0, F_RATE);
+  terms[1].pause = TRUE;
+  F_CHECK(faustus_debt_project(terms, 2u, 100000, f_day(2026, 1, 1), NULL, 0u, &outlook) == FF_NONE);
+  F_CHECK(outlook.free_on == f_day(2026, 3, 1) && outlook.interest == 1940);
+}
+
 static void f_debt_test_project(void) {
   FaustusDebtTerms   terms[3];
   FaustusExtra       extra = {0};
@@ -109,6 +130,40 @@ static void f_debt_test_project(void) {
   terms[0] = f_terms(F_DEBT, f_day(2026, 2, 1), 500, F_RATE);
   F_CHECK(faustus_debt_project(terms, 1u, 100000, today, NULL, 0u, &outlook) == FF_NONE);
   F_CHECK(outlook.free_on == FAUSTUS_DAY_NONE);
+}
+
+/* A debt that outgrows what can be counted is never repaid, and a payment that finishes it is still found. */
+static void f_debt_test_runaway(void) {
+  FaustusDebtTerms   terms = f_terms(F_DEBT, f_day(2026, 2, 1), 500, 1000000u);
+  FaustusDebtOutlook outlook;
+  FaustusAmount      payment = 0;
+
+  F_CHECK(faustus_debt_project(&terms, 1u, 100000000, f_day(2026, 1, 1), NULL, 0u, &outlook) == FF_NONE);
+  F_CHECK(outlook.free_on == FAUSTUS_DAY_NONE);
+  F_CHECK(faustus_debt_payment_by(&terms, 1u, 100000000, f_day(2026, 1, 1), f_day(2126, 1, 1), &payment) == FF_NONE);
+  F_CHECK(payment > 8000000 && payment < 9000000);
+}
+
+/* Extra paid with each required payment follows the terms: it moves with their days and stops in a pause. */
+static void f_debt_test_with_payments(void) {
+  FaustusDebtTerms   terms[3];
+  FaustusExtra       extra = {0};
+  FaustusDebtOutlook outlook;
+
+  extra.debt          = f_id(F_DEBT);
+  extra.amount        = 20000;
+  extra.with_payments = TRUE;
+
+  /* 1000.00 at 300.00 and 200.00 extra: two payments. */
+  terms[0] = f_terms(F_DEBT, f_day(2026, 1, 15), 30000, 0u);
+  F_CHECK(faustus_debt_project(terms, 1u, 100000, f_day(2026, 1, 1), &extra, 1u, &outlook) == FF_NONE);
+  F_CHECK(outlook.free_on == f_day(2026, 2, 15));
+
+  terms[1]       = f_terms(F_DEBT, f_day(2026, 2, 1), 0, 0u);
+  terms[1].pause = TRUE;
+  terms[2]       = f_terms(F_DEBT, f_day(2026, 4, 20), 30000, 0u);
+  F_CHECK(faustus_debt_project(terms, 3u, 100000, f_day(2026, 1, 1), &extra, 1u, &outlook) == FF_NONE);
+  F_CHECK(outlook.free_on == f_day(2026, 4, 20));
 }
 
 static void f_debt_test_payment_by(void) {
@@ -310,7 +365,10 @@ static void f_debt_test_required(void) {
 
 int main(void) {
   f_debt_test_split();
+  f_debt_test_rate_change();
   f_debt_test_project();
+  f_debt_test_runaway();
+  f_debt_test_with_payments();
   f_debt_test_payment_by();
   f_debt_test_order();
   f_debt_test_lines();
