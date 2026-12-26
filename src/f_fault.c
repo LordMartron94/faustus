@@ -49,6 +49,9 @@ const char *faustus_fault_describe(FaustusFault fault) {
       "The transaction does not hold that much beside what it already settles.",
       "The account leftovers move to must keep its own.",
       "A card and the account that pays it are both divided among virtual accounts.",
+      "That period is closed.",
+      "A period is closed once it is over.",
+      "A rule changes from the current period or a later one.",
   };
 
   NEXUS_PROGRAM_PRECONDITION_ALWAYS(fault < FF_COUNT, "faustus: not a fault");
