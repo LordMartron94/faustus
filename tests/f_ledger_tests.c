@@ -407,6 +407,48 @@ static void f_category_rules_check(void) {
   F_CHECK(faustus_ledger_category_check(&chart, f_id(6)) == FF_NONE);
 }
 
+static FaustusRate f_rate(const FBooks *books, int64 value) {
+  FaustusRate rate;
+
+  rate.value = value;
+  rate.from  = books->dollar;
+  rate.to    = books->euro;
+
+  return rate;
+}
+
+static void f_conversion_check(void) {
+  FBooks        books;
+  FaustusRate   rate;
+  FaustusAmount amount = 7;
+
+  f_books_make(&books);
+
+  /* One dollar is 0.92 euro: USD 100.00 is EUR 92.00. */
+  rate = f_rate(&books, 92000000);
+  F_CHECK(faustus_money_convert(10000, &rate, &amount) == FF_NONE && amount == 9200);
+
+  /* Half a cent goes away from zero, both ways: 0.5 of USD 0.01 and 0.03. */
+  rate = f_rate(&books, 50000000);
+  F_CHECK(faustus_money_convert(1, &rate, &amount) == FF_NONE && amount == 1);
+  F_CHECK(faustus_money_convert(-3, &rate, &amount) == FF_NONE && amount == -2);
+
+  /* Currencies with different smallest units: one yen is EUR 0.0062, so JPY 1000 is EUR 6.20. */
+  rate = f_rate(&books, 620000);
+  F_CHECK(faustus_money_currency_parse("JPY", &rate.from));
+  F_CHECK(faustus_money_convert(1000, &rate, &amount) == FF_NONE && amount == 620);
+
+  /* And back: EUR 6.20 at 161.29 yen a euro is JPY 1000. */
+  rate.to    = rate.from;
+  rate.from  = books.euro;
+  rate.value = (int64)16129032 * 1000;
+  F_CHECK(faustus_money_convert(620, &rate, &amount) == FF_NONE && amount == 1000);
+
+  /* An answer past 64 bits is refused and nothing is written. */
+  rate = f_rate(&books, 200000000);
+  F_CHECK(faustus_money_convert(INT64_MAX_VAL, &rate, &amount) == FF_OVERFLOW && amount == 1000);
+}
+
 static void f_faults_check(void) {
   uint32 fault;
 
@@ -424,6 +466,7 @@ int main(void) {
   f_change_rules_check();
   f_category_rules_check();
   f_balances_check();
+  f_conversion_check();
 
   return 0;
 }

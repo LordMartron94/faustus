@@ -13,8 +13,10 @@ typedef struct FaustusSum {
   FaustusAmount incoming; /* on its way to it */
   FaustusAmount outgoing; /* still to leave it */
   FaustusAmount assigned; /* what counts for the virtual account */
+  int64         quantity; /* a holding's units */
 
-  FaustusCurrency currency;
+  FaustusCurrency    currency;
+  FaustusAccountKind account_kind;
 } FaustusSum;
 
 /*
@@ -57,6 +59,7 @@ static FaustusSum *f_balances_sum_get(FaustusBalances *balances, const FaustusLi
   made.account         = line->account;
   made.virtual_account = line->virtual_account;
   made.currency        = line->currency;
+  made.account_kind    = line->account_kind;
 
   return (FaustusSum *)nexus_data_list_append(balances->sums, &made);
 }
@@ -127,6 +130,7 @@ static FaustusFault f_balances_apply(FaustusBalances *balances, const FaustusTra
 
     if (is_dated_in) {
       sum->assigned += amount;
+      sum->quantity += sign * line->quantity;
     }
   }
 
@@ -187,4 +191,40 @@ FaustusAmount faustus_balances_counted(const FaustusBalances *balances, FaustusC
   }
 
   return total;
+}
+
+FaustusAmount faustus_balances_share(const FaustusBalances *balances, NexusUUID account, NexusUUID virtual_account, FaustusCurrency currency) {
+  FaustusAmount total = 0;
+  uint_large    index;
+
+  for (index = 0u; index < nexus_data_list_length_get(balances->sums); index++) {
+    const FaustusSum *sum = (const FaustusSum *)nexus_data_list_at_const(balances->sums, index);
+
+    if (nexus_uint128_compare(sum->account, account) && nexus_uint128_compare(sum->virtual_account, virtual_account) && sum->currency == currency) {
+      total += sum->assigned;
+    }
+  }
+
+  return total;
+}
+
+boolean faustus_balances_next(const FaustusBalances *balances, uint32 *cursor, FaustusBalanceEntry *out_entry) {
+  const FaustusSum *sum;
+
+  if ((uint_large)*cursor >= nexus_data_list_length_get(balances->sums)) {
+    return FALSE;
+  }
+
+  sum = (const FaustusSum *)nexus_data_list_at_const(balances->sums, *cursor);
+
+  out_entry->account         = sum->account;
+  out_entry->virtual_account = sum->virtual_account;
+  out_entry->moved           = sum->moved;
+  out_entry->pending         = sum->incoming + sum->outgoing;
+  out_entry->quantity        = sum->quantity;
+  out_entry->currency        = sum->currency;
+  out_entry->account_kind    = sum->account_kind;
+  *cursor += 1u;
+
+  return TRUE;
 }
