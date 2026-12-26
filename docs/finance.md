@@ -55,6 +55,11 @@ chart.categories            = module_categories;
 chart.category_count        = module_category_count;
 ```
 
+Categories form a tree: each names its `parent`, nil at the top. Before writing
+one, the module puts it in the chart and calls
+`faustus_ledger_category_check`, which refuses a parent that is not there, a
+category under itself and income under spending.
+
 Unassigned is a virtual account like the others, with the fixed ID of
 `faustus_ledger_unassigned_id()`.
 
