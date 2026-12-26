@@ -68,28 +68,11 @@ FaustusTransaction purchase;
 FaustusFault       fault;
 uint32             line;
 
-memset(lines, 0, sizeof(lines));
-memset(&purchase, 0, sizeof(purchase));
+lines[0] = faustus_ledger_line_money(current_account, groceries, euro, -2350, FAUSTUS_DAY_NONE); /* still to leave */
+lines[1] = faustus_ledger_line_other(FAK_OUTSIDE, nexus_identity_uuid_nil(), food, euro, 2350);
 
-lines[0].account_kind    = FAK_MONEY;
-lines[0].account         = current_account;
-lines[0].virtual_account = groceries;
-lines[0].currency        = euro;
-lines[0].amount          = -2350;
-lines[0].moved           = FAUSTUS_DAY_NONE; /* still to leave */
-
-lines[1].account_kind = FAK_OUTSIDE;
-lines[1].category     = food;
-lines[1].currency     = euro;
-lines[1].amount       = 2350;
-lines[1].moved        = FAUSTUS_DAY_NONE;
-
-purchase.id         = id;
-purchase.owner      = owner;
-purchase.party      = shop;
-purchase.day        = bought;
-purchase.lines      = lines;
-purchase.line_count = 2;
+faustus_ledger_transaction_init(&purchase, id, bought, lines, 2);
+purchase.party = shop;
 
 fault = faustus_ledger_change_check(&chart, NULL, &purchase, today, &line);
 if (fault != FF_NONE) {
@@ -98,7 +81,9 @@ if (fault != FF_NONE) {
 /* record_create, then append the rows */
 ```
 
-(The examples use `memset` for brevity; the module zeroes with Nexus.)
+Build lines and transactions with these functions rather than field by field: a
+zeroed day is 1970-01-01, not `FAUSTUS_DAY_NONE`. A chart, and every accumulator,
+holds one owner's books; which owner a record is of is the module's to keep.
 
 Every write of the ledger goes through `faustus_ledger_change_check`: it takes the
 transaction as stored (`NULL` for a new one) and as it would be stored.
@@ -113,8 +98,9 @@ transaction as stored (`NULL` for a new one) and as it would be stored.
 - **Refund:** `faustus_ledger_refund_lines` gives lines back to the purchase's
   categories and virtual accounts; the new transaction sets `refunds`.
 
-A **transfer** is two money lines, each with its own `moved` day; between the two
-days the money is in transit, which the balances show as pending. A **currency
+A **transfer** is money lines on two accounts, each side with its own `moved`
+day, from `faustus_ledger_transfer_lines`; between the two days the money is in
+transit, which the balances show as pending. A **currency
 exchange** adds two `FAK_EXCHANGE` lines so each currency adds up to zero. An
 **opening balance** is a money line into Unassigned against `FAK_OPENING`.
 
@@ -126,7 +112,7 @@ FaustusLine lines[MODULE_MOVE_LINES];
 uint32      count;
 
 fault = faustus_ledger_move_lines(balances, holiday_from, holiday_to, amount, euro,
-                                  lines, MODULE_MOVE_LINES, &count);
+                                  today, lines, MODULE_MOVE_LINES, &count);
 ```
 
 ## Balances
@@ -163,7 +149,8 @@ not.
 
 - **Balance check:** build balances as of the check day and compare
   `faustus_balances_account` with the typed figure. On a match, call
-  `faustus_ledger_check_mark` on each transaction's lines. On a mismatch the
+  `faustus_ledger_check_mark` on each transaction and write those it marked
+  through the change check. On a mismatch the
   owner may book the difference, an ordinary two-line transaction from
   Unassigned.
 - **A late entry:** `faustus_ledger_entry_late` says whether a new transaction is
@@ -179,8 +166,8 @@ not.
 A preview is the same function called on rules or records that are not stored.
 
 ```c
-faustus_waterfall_divide(&current_rules, &figures, before, rules_count);
-faustus_waterfall_divide(&changed_rules, &figures, after, rules_count);
+faustus_waterfall_divide(&current_rules, &figures, before);
+faustus_waterfall_divide(&changed_rules, &figures, after);
 ```
 
 The budget preview shows `before` beside `after`. A draft is the module's list of
@@ -201,8 +188,8 @@ FaustusFigures *figures = faustus_figures_create(arena, &rules, period);
 /* every transaction, as for balances */
 fault = faustus_figures_add(figures, &transaction);
 
-fault = faustus_waterfall_divide(&rules, faustus_figures_get(figures), shares, rules.bucket_count);
-fault = faustus_waterfall_difference(figures, shares, rules.bucket_count, moves, capacity, &move_count);
+fault = faustus_waterfall_divide(&rules, faustus_figures_get(figures), shares);
+fault = faustus_waterfall_difference(faustus_figures_get(figures), shares, rules.bucket_count, moves, capacity, &move_count);
 ```
 
 Confirming a division records each difference as a move from Unassigned, with
@@ -214,20 +201,21 @@ transaction has `FAUSTUS_TRANSACTION_DIVIDE`; `period` counts it towards another
 ## Schedules
 
 ```c
-fault = faustus_schedule_expected(&schedule, prices, price_count, today, today + 62,
-                                  expected, capacity, &count);
+fault = faustus_schedule_expected(&commitment, today, today + 62, expected, capacity, &count);
 ```
 
-The module stores an expected payment once the owner changes, skips or settles
-it, or the daily run brings it due, and lays the stored ones over what this
-returns by their `due` day. Settling is an ordinary transaction; the link between
+A `FaustusCommitment` is a schedule with its price history and the occurrences the
+module stores: it stores one once the owner changes, skips or settles it, or the
+daily run brings it due. The forecast and the runway take the same commitments.
+`faustus_schedule_bills` turns them into what cover the bills still misses. Settling is an ordinary transaction; the link between
 the two is the module's record.
 
 ## Wealth, debts, runway, suggestions
 
 - **Holdings** are accounts. A line on one carries the money that moved and the
   `quantity` bought or sold; a split is a line with a quantity and no amount.
-  `faustus_wealth_worth` adds money, the latest valuations and debts.
+  `faustus_wealth_worth` adds money, the latest valuations and debts. A listed thing,
+  such as a car, is a holding of quantity 1.
 - **Debts** are accounts whose balance is negative when the owner owes. A payment
   is money out, the debt up, and interest to the outside world under an expense
   category; `faustus_debt_split` proposes the split. A write-off is a debt line
@@ -243,8 +231,8 @@ These are settled by the design and may be overruled.
 
 - Money in transit and still-to-leave are not accounts: a money line without a
   `moved` day, or with a later one, is pending.
-- A transaction belongs to one owner. A payment between two owners would be one
-  transaction in each owner's books.
+- A chart is one owner's books, so lines add up per currency and owner. A
+  payment between two owners would be one transaction in each.
 - A transaction's kind (expense, transfer, move) is read from its lines, not
   stored.
 - A correction is a void plus a new transaction that names the old one.
