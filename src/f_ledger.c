@@ -4,6 +4,10 @@
 
 #include "./f_internal.h"
 
+/* ---------------------------------------------------------------------------- */
+/* WHAT THE CHECKS SHARE                                                         */
+/* ---------------------------------------------------------------------------- */
+
 static const FaustusAccount *f_ledger_account_find(const FaustusChart *chart, NexusUUID id) {
   uint32 index;
 
@@ -52,22 +56,56 @@ static boolean f_ledger_account_holds(const FaustusAccount *account, FaustusCurr
   return account->currency_count == 0u;
 }
 
-/* The rules one line keeps on its own. */
+/* Summary: a sum of one transaction's 64-bit amounts, or of its refunds', which 128 bits hold. */
+static void f_ledger_total_add(NexusInt128 *total, int64 amount) {
+  boolean is_exact = nexus_int128_add(*total, nexus_int128_from_int64(amount), total);
+
+  NEXUS_PROGRAM_INVARIANT(is_exact, "faustus: a sum of lines left 128 bits");
+}
+
+/* An amount under each of some virtual accounts or categories, one part for each: what is left of a purchase, or what a transfer was for. */
+typedef struct FaustusLeft {
+  FaustusPart   *parts;
+  FaustusAmount *amounts;
+  uint32         count;
+} FaustusLeft;
+
+static void f_ledger_left_add(FaustusLeft *left, NexusUUID name, FaustusAmount amount) {
+  uint32 index;
+
+  for (index = 0u; index < left->count; index++) {
+    if (nexus_uint128_compare(left->parts[index].id, name)) {
+      break;
+    }
+  }
+
+  if (index == left->count) {
+    left->parts[index].id = name;
+    left->amounts[index]  = 0;
+    left->count++;
+  }
+
+  left->amounts[index] += amount;
+}
+
+/* Summary: TRUE for a line of money on this account in this currency. */
+static boolean f_ledger_line_is_money(const FaustusLine *line, NexusUUID account, FaustusCurrency currency) {
+  return line->account_kind == FAK_MONEY && line->currency == currency && nexus_uint128_compare(line->account, account);
+}
+
+/* Summary: the rules one line keeps on its own. */
 static FaustusFault f_ledger_line_check(const FaustusChart *chart, const FaustusLine *line) {
   const FaustusAccount *account    = NULL;
-  boolean               is_own     = line->account_kind == FAK_MONEY || line->account_kind == FAK_HOLDING || line->account_kind == FAK_DEBT;
+  boolean               is_own     = f_ledger_kind_is_own(line->account_kind);
   boolean               is_counted = FALSE;
   boolean               has_virtual;
-  char                  code[FAUSTUS_CURRENCY_CODE_CAPACITY];
-  FaustusCurrency       known;
+  uint32                digits;
 
   if ((uint32)line->account_kind >= (uint32)FAK_COUNT) {
     return FF_ACCOUNT_UNKNOWN;
   }
 
-  faustus_money_currency_write(line->currency, code);
-
-  if (!faustus_money_currency_parse(code, &known) || known != line->currency) {
+  if (!f_money_digits_find(line->currency, &digits)) {
     return FF_CURRENCY_UNKNOWN;
   }
 
@@ -131,7 +169,7 @@ static FaustusFault f_ledger_line_check(const FaustusChart *chart, const Faustus
 }
 
 /*
-TRUE when the lines of every currency add up to zero. The sums are exact: no
+Summary: TRUE when the lines of every currency add up to zero. The sums are exact: no
 count of 64-bit amounts that fits memory overflows 128 bits.
 */
 static boolean f_ledger_is_balanced(const FaustusTransaction *transaction) {
@@ -141,7 +179,6 @@ static boolean f_ledger_is_balanced(const FaustusTransaction *transaction) {
   for (first = 0u; first < transaction->line_count; first++) {
     FaustusCurrency currency = transaction->lines[first].currency;
     NexusInt128     sum      = nexus_int128_from_int64(0);
-    boolean         is_exact;
 
     /* A currency is summed once, from its first line. */
     for (index = 0u; index < first; index++) {
@@ -156,8 +193,7 @@ static boolean f_ledger_is_balanced(const FaustusTransaction *transaction) {
 
     for (index = first; index < transaction->line_count; index++) {
       if (transaction->lines[index].currency == currency) {
-        is_exact = nexus_int128_add(sum, nexus_int128_from_int64(transaction->lines[index].amount), &sum);
-        NEXUS_PROGRAM_INVARIANT_ALWAYS(is_exact, "faustus: a sum of lines left 128 bits");
+        f_ledger_total_add(&sum, transaction->lines[index].amount);
       }
     }
 
@@ -168,6 +204,10 @@ static boolean f_ledger_is_balanced(const FaustusTransaction *transaction) {
 
   return TRUE;
 }
+
+/* ---------------------------------------------------------------------------- */
+/* THE LEDGER'S RULES                                                            */
+/* ---------------------------------------------------------------------------- */
 
 FaustusFault faustus_ledger_category_check(const FaustusChart *chart, NexusUUID category) {
   const FaustusCategory *at = f_ledger_category_find(chart, category);
@@ -199,7 +239,7 @@ FaustusFault faustus_ledger_category_check(const FaustusChart *chart, NexusUUID 
   return FF_NONE;
 }
 
-/* The account a purchase went through is a money account that pays none of it. */
+/* Summary: the account a purchase went through is a money account that pays none of it. */
 static FaustusFault f_ledger_via_check(const FaustusChart *chart, const FaustusTransaction *transaction, uint32 *out_index) {
   const FaustusAccount *via;
   uint32                index;
@@ -263,7 +303,7 @@ FaustusFault faustus_ledger_transaction_check(const FaustusChart *chart, const F
 }
 
 /*
-TRUE when `after` says what `before` says. With is_ticking, what a checked
+Summary: TRUE when `after` says what `before` says. With is_ticking, what a checked
 transaction still allows is left out of the comparison: the void mark and line
 check marks put on, the day of an unchecked line that had none and the late
 mark that day may bring.
@@ -305,7 +345,7 @@ static boolean f_ledger_is_unchanged(const FaustusTransaction *before, const Fau
 }
 
 /*
-How many lines of a transaction are the same entry as `like`: the same money on
+Summary: how many lines of a transaction are the same entry as `like`: the same money on
 the same accounts. An estimate is the same entry whatever it turns out to be.
 */
 static uint32 f_ledger_entry_count(const FaustusTransaction *transaction, const FaustusLine *like) {
@@ -331,7 +371,7 @@ FaustusFault faustus_ledger_change_check(const FaustusChart *chart, const Faustu
   uint32       index;
   boolean      is_checked = FALSE;
 
-  NEXUS_PROGRAM_PRECONDITION_ALWAYS(before == NULL || nexus_uint128_compare(before->id, after->id), "faustus: two transactions, not one change");
+  NEXUS_PROGRAM_PRECONDITION(before == NULL || nexus_uint128_compare(before->id, after->id), "faustus: two transactions, not one change");
 
   fault = faustus_ledger_transaction_check(chart, after, out_line);
 
@@ -390,26 +430,37 @@ FaustusFault faustus_ledger_change_check(const FaustusChart *chart, const Faustu
   return fault;
 }
 
-/* TRUE when an amount of this ID is taken after the bound's: the larger amount first, then the smaller ID. */
+/* ---------------------------------------------------------------------------- */
+/* MOVES, TRANSFERS AND EXCHANGES                                                */
+/* ---------------------------------------------------------------------------- */
+
+/* Summary: TRUE when an amount of this ID is taken after the bound's: the larger amount first, then the smaller ID. */
 static boolean f_ledger_share_follows(FaustusAmount amount, NexusUUID id, FaustusAmount bound, NexusUUID bound_id) {
   return amount < bound || (amount == bound && f_id_precedes(bound_id, id));
 }
 
-/* An account whose money may be divided anew in this currency: counted, open and holding it. */
+/* Summary: an account whose money may be divided anew in this currency: counted, open and holding it. */
 static boolean f_ledger_account_stands(const FaustusAccount *account, FaustusCurrency currency) {
   return account->kind == FAK_MONEY && account->counted && !account->closed && f_ledger_account_holds(account, currency);
 }
 
-/* The two lines that move an amount between two virtual accounts on one money account, when there is room. */
+/* Summary: one side of a transfer or exchange, when there is room. */
+static void f_ledger_side(NexusUUID account, NexusUUID virtual_account, FaustusCurrency currency, FaustusAmount amount, FaustusDay moved,
+                          FaustusLine *out_lines, uint32 capacity, uint32 at) {
+  if (at < capacity) {
+    out_lines[at] = faustus_ledger_line_money(account, virtual_account, currency, amount, moved);
+  }
+}
+
+/* Summary: the two lines that move an amount between two virtual accounts on one money account, when there is room. */
 static void f_ledger_move_pair(NexusUUID account, NexusUUID from, NexusUUID into, FaustusCurrency currency, FaustusAmount amount, FaustusDay day,
                                FaustusLine *out_lines, uint32 capacity, uint32 at) {
   if (at + 2u > capacity) {
     return;
   }
 
-  out_lines[at] = faustus_ledger_line_money(account, from, currency, -amount, day);
-
-  out_lines[at + 1u] = faustus_ledger_line_money(account, into, currency, amount, day);
+  f_ledger_side(account, from, currency, -amount, day, out_lines, capacity, at);
+  f_ledger_side(account, into, currency, amount, day, out_lines, capacity, at + 1u);
 }
 
 FaustusFault faustus_ledger_move_lines(const FaustusChart *chart, const FaustusBalances *balances, NexusUUID from, NexusUUID into,
@@ -424,7 +475,7 @@ FaustusFault faustus_ledger_move_lines(const FaustusChart *chart, const FaustusB
   uint32                index;
   uint32                other;
 
-  NEXUS_PROGRAM_PRECONDITION_ALWAYS(amount > 0, "faustus: a move is of an amount above zero");
+  NEXUS_PROGRAM_PRECONDITION(amount > 0, "faustus: a move is of an amount above zero");
 
   if (nexus_uint128_compare(from, into)) {
     return FF_SAME_PLACE;
@@ -512,14 +563,6 @@ FaustusFault faustus_ledger_move_lines(const FaustusChart *chart, const FaustusB
   return count > capacity ? FF_CAPACITY : FF_NONE;
 }
 
-/* One side of a transfer or exchange, when there is room. */
-static void f_ledger_side(NexusUUID account, NexusUUID virtual_account, FaustusCurrency currency, FaustusAmount amount, FaustusDay moved,
-                          FaustusLine *out_lines, uint32 capacity, uint32 at) {
-  if (at < capacity) {
-    out_lines[at] = faustus_ledger_line_money(account, virtual_account, currency, amount, moved);
-  }
-}
-
 FaustusFault faustus_ledger_transfer_lines(const FaustusChart *chart, const FaustusBalances *balances, NexusUUID from, NexusUUID into,
                                            NexusUUID virtual_account, FaustusAmount amount, FaustusCurrency currency, FaustusDay left,
                                            FaustusDay arrived, FaustusLine *out_lines, uint32 capacity, uint32 *out_count) {
@@ -535,7 +578,7 @@ FaustusFault faustus_ledger_transfer_lines(const FaustusChart *chart, const Faus
   uint32                count       = 0u;
   uint32                index;
 
-  NEXUS_PROGRAM_PRECONDITION_ALWAYS(amount > 0, "faustus: a transfer is of an amount above zero");
+  NEXUS_PROGRAM_PRECONDITION(amount > 0, "faustus: a transfer is of an amount above zero");
 
   if (source == NULL || source->kind != FAK_MONEY || destination == NULL || destination->kind != FAK_MONEY) {
     return FF_ACCOUNT_UNKNOWN;
@@ -639,6 +682,106 @@ FaustusFault faustus_ledger_transfer_lines(const FaustusChart *chart, const Faus
   return count > capacity ? FF_CAPACITY : FF_NONE;
 }
 
+/*
+Summary: what a transfer's money on one account was for: a part for each virtual account
+of its lines there, `way` -1 for what left and 1 for what arrived.
+*/
+static void f_ledger_kept_read(const FaustusTransaction *before, NexusUUID account, FaustusCurrency currency, int32 way, FaustusLeft *out_kept) {
+  uint32 index;
+
+  for (index = 0u; index < before->line_count; index++) {
+    const FaustusLine *line = &before->lines[index];
+
+    boolean is_that_way = way < 0 ? line->amount < 0 : line->amount > 0;
+
+    if (is_that_way && !nexus_identity_uuid_is_nil(line->virtual_account) && f_ledger_line_is_money(line, account, currency)) {
+      f_ledger_left_add(out_kept, line->virtual_account, line->amount);
+    }
+  }
+}
+
+FaustusFault faustus_ledger_transfer_again(const FaustusChart *chart, const FaustusTransaction *before, NexusUUID from, NexusUUID into,
+                                           FaustusAmount amount, FaustusCurrency currency, FaustusDay left, FaustusDay arrived,
+                                           FaustusLine *out_lines, uint32 capacity, uint32 *out_count) {
+  const FaustusAccount *source      = f_ledger_account_find(chart, from);
+  const FaustusAccount *destination = f_ledger_account_find(chart, into);
+  NexusUUID             none        = nexus_identity_uuid_nil();
+  NexusDataArena        arena;
+  FaustusLeft           kept;
+  FaustusFault          fault = FF_NONE;
+  uint32                count = 0u;
+  uint32                index;
+
+  NEXUS_PROGRAM_PRECONDITION(amount > 0, "faustus: a transfer is of an amount above zero");
+
+  if (source == NULL || source->kind != FAK_MONEY || destination == NULL || destination->kind != FAK_MONEY) {
+    return FF_ACCOUNT_UNKNOWN;
+  }
+
+  if (nexus_uint128_compare(from, into)) {
+    return FF_SAME_PLACE;
+  }
+
+  nexus_data_arena_initialize(&arena);
+  kept.parts   = (FaustusPart *)nexus_data_arena_allocate(&arena, ((uint_large)before->line_count + 1u) * NEXUS_SIZEOF(FaustusPart));
+  kept.amounts = (FaustusAmount *)nexus_data_arena_allocate(&arena, ((uint_large)before->line_count + 1u) * NEXUS_SIZEOF(FaustusAmount));
+  kept.count   = 0u;
+
+  /* The side that says what the money is for: the source when it is counted. */
+  if (source->counted) {
+    f_ledger_kept_read(before, from, currency, -1, &kept);
+  } else if (destination->counted) {
+    f_ledger_kept_read(before, into, currency, 1, &kept);
+  }
+
+  if (kept.count > 0u) {
+    for (index = 0u; index < kept.count; index++) {
+      kept.parts[index].weight = nexus_int64_magnitude(kept.amounts[index]);
+    }
+
+    fault = faustus_money_apportion(amount, kept.parts, kept.count, kept.amounts);
+  }
+
+  for (index = 0u; fault == FF_NONE && index < kept.count; index++) {
+    NexusUUID     holder = kept.parts[index].id;
+    FaustusAmount share  = kept.amounts[index];
+
+    if (share == 0) {
+      continue;
+    }
+
+    if (source->counted) {
+      f_ledger_side(from, holder, currency, -share, left, out_lines, capacity, count);
+      count++;
+    }
+
+    if (destination->counted) {
+      f_ledger_side(into, holder, currency, share, arrived, out_lines, capacity, count);
+      count++;
+    }
+  }
+
+  /* A side that is not counted has one line for the whole. */
+  if (fault == FF_NONE && kept.count > 0u && !source->counted) {
+    f_ledger_side(from, none, currency, -amount, left, out_lines, capacity, count);
+    count++;
+  }
+
+  if (fault == FF_NONE && kept.count > 0u && !destination->counted) {
+    f_ledger_side(into, none, currency, amount, arrived, out_lines, capacity, count);
+    count++;
+  }
+
+  nexus_data_arena_release(&arena);
+
+  if (fault == FF_NONE) {
+    *out_count = count;
+    fault      = count > capacity ? FF_CAPACITY : FF_NONE;
+  }
+
+  return fault;
+}
+
 FaustusFault faustus_ledger_exchange_lines(const FaustusChart *chart, NexusUUID from, NexusUUID into, NexusUUID virtual_account, FaustusAmount sent,
                                            FaustusCurrency currency, FaustusAmount received, FaustusCurrency received_currency, FaustusDay left,
                                            FaustusDay arrived, FaustusLine out_lines[FAUSTUS_EXCHANGE_LINES]) {
@@ -647,8 +790,8 @@ FaustusFault faustus_ledger_exchange_lines(const FaustusChart *chart, NexusUUID 
   NexusUUID             none        = nexus_identity_uuid_nil();
   NexusUUID             named;
 
-  NEXUS_PROGRAM_PRECONDITION_ALWAYS(sent > 0 && received > 0, "faustus: an exchange is of amounts above zero");
-  NEXUS_PROGRAM_PRECONDITION_ALWAYS(currency != received_currency, "faustus: an exchange is of two currencies");
+  NEXUS_PROGRAM_PRECONDITION(sent > 0 && received > 0, "faustus: an exchange is of amounts above zero");
+  NEXUS_PROGRAM_PRECONDITION(currency != received_currency, "faustus: an exchange is of two currencies");
 
   if (source == NULL || source->kind != FAK_MONEY || destination == NULL || destination->kind != FAK_MONEY) {
     return FF_ACCOUNT_UNKNOWN;
@@ -663,6 +806,10 @@ FaustusFault faustus_ledger_exchange_lines(const FaustusChart *chart, NexusUUID 
 
   return FF_NONE;
 }
+
+/* ---------------------------------------------------------------------------- */
+/* TICKING OFF AND DUPLICATES                                                    */
+/* ---------------------------------------------------------------------------- */
 
 uint32 faustus_ledger_moved_mark(const FaustusTransaction *transaction, NexusUUID account, FaustusDay day, FaustusLine *out_lines) {
   boolean is_any = nexus_identity_uuid_is_nil(account);
@@ -685,18 +832,14 @@ uint32 faustus_ledger_moved_mark(const FaustusTransaction *transaction, NexusUUI
   return marked;
 }
 
-/* What a transaction does to the balance of one account in one currency. */
+/* Summary: what a transaction does to the balance of one account in one currency. */
 static NexusInt128 f_ledger_account_change(const FaustusTransaction *transaction, NexusUUID account, FaustusCurrency currency) {
   NexusInt128 sum = nexus_int128_from_int64(0);
   uint32      index;
 
   for (index = 0u; index < transaction->line_count; index++) {
-    const FaustusLine *line = &transaction->lines[index];
-
-    if (line->account_kind == FAK_MONEY && line->currency == currency && nexus_uint128_compare(line->account, account)) {
-      boolean is_exact = nexus_int128_add(sum, nexus_int128_from_int64(line->amount), &sum);
-
-      NEXUS_PROGRAM_INVARIANT_ALWAYS(is_exact, "faustus: a sum of lines left 128 bits");
+    if (f_ledger_line_is_money(&transaction->lines[index], account, currency)) {
+      f_ledger_total_add(&sum, transaction->lines[index].amount);
     }
   }
 
@@ -731,6 +874,10 @@ boolean faustus_ledger_duplicate_check(const FaustusTransaction *first, const Fa
   return FALSE;
 }
 
+/* ---------------------------------------------------------------------------- */
+/* VOIDING, REFUNDS AND CORRECTIONS                                              */
+/* ---------------------------------------------------------------------------- */
+
 FaustusFault faustus_ledger_void_check(const FaustusTransaction *transaction, const FaustusTransaction *linked, uint32 linked_count) {
   uint32 index;
 
@@ -757,39 +904,7 @@ FaustusFault faustus_ledger_edit_check(const FaustusTransaction *transaction, co
   return fault;
 }
 
-/* What is left of a purchase under each virtual account or category, one part for each. */
-typedef struct FaustusLeft {
-  FaustusPart   *parts;
-  FaustusAmount *amounts;
-  uint32         count;
-} FaustusLeft;
-
-/* A sum of one transaction's 64-bit amounts, or of its refunds', which 128 bits hold. */
-static void f_ledger_total_add(NexusInt128 *total, int64 amount) {
-  boolean is_exact = nexus_int128_add(*total, nexus_int128_from_int64(amount), total);
-
-  NEXUS_PROGRAM_INVARIANT_ALWAYS(is_exact, "faustus: a sum of lines left 128 bits");
-}
-
-static void f_ledger_left_add(FaustusLeft *left, NexusUUID name, FaustusAmount amount) {
-  uint32 index;
-
-  for (index = 0u; index < left->count; index++) {
-    if (nexus_uint128_compare(left->parts[index].id, name)) {
-      break;
-    }
-  }
-
-  if (index == left->count) {
-    left->parts[index].id = name;
-    left->amounts[index]  = 0;
-    left->count++;
-  }
-
-  left->amounts[index] += amount;
-}
-
-/* Splits an amount in proportion to what is left of each, which it does not pass. */
+/* Summary: splits an amount in proportion to what is left of each, which it does not pass. */
 static FaustusFault f_ledger_left_split(FaustusLeft *left, FaustusAmount amount) {
   uint32 index;
 
@@ -815,7 +930,7 @@ FaustusFault faustus_ledger_refund_lines(const FaustusTransaction *purchase, con
   uint32          index;
   uint32          other;
 
-  NEXUS_PROGRAM_PRECONDITION_ALWAYS(amount > 0, "faustus: a refund is of an amount above zero");
+  NEXUS_PROGRAM_PRECONDITION(amount > 0, "faustus: a refund is of an amount above zero");
 
   if ((purchase->flags & FAUSTUS_TRANSACTION_VOID) != 0u) {
     return FF_VOID_FINAL;
@@ -1063,7 +1178,7 @@ FaustusFault faustus_ledger_estimate_correct(FaustusLine *lines, uint32 line_cou
   }
 
   is_out = line->amount < 0;
-  NEXUS_PROGRAM_PRECONDITION_ALWAYS((amount < 0) == is_out, "faustus: a correction turns no money round");
+  NEXUS_PROGRAM_PRECONDITION((amount < 0) == is_out, "faustus: a correction turns no money round");
 
   nexus_data_arena_initialize(&arena);
   parts  = (FaustusPart *)nexus_data_arena_allocate(&arena, (uint_large)line_count * NEXUS_SIZEOF(*parts));
@@ -1080,17 +1195,16 @@ FaustusFault faustus_ledger_estimate_correct(FaustusLine *lines, uint32 line_cou
     }
 
     if ((each->amount < 0) == is_out) {
-      is_exact = nexus_int128_add(side, nexus_int128_from_int64(each->amount), &side);
-      NEXUS_PROGRAM_INVARIANT_ALWAYS(is_exact, "faustus: a sum of lines left 128 bits");
+      f_ledger_total_add(&side, each->amount);
     } else {
       parts[part_total].id     = each->category;
-      parts[part_total].weight = each->amount < 0 ? (uint64)0u - (uint64)each->amount : (uint64)each->amount;
+      parts[part_total].weight = nexus_int64_magnitude(each->amount);
       others[part_total]       = index;
       part_total++;
     }
   }
 
-  NEXUS_PROGRAM_PRECONDITION_ALWAYS(part_total > 0u, "faustus: a transaction adds up before it is corrected");
+  NEXUS_PROGRAM_PRECONDITION(part_total > 0u, "faustus: a transaction adds up before it is corrected");
   is_exact = nexus_int128_negate(side, &side);
   fault    = is_exact && nexus_int128_to_int64(side, &other_amount) ? faustus_money_apportion(other_amount, parts, part_total, shares) : FF_OVERFLOW;
 
@@ -1175,7 +1289,11 @@ FaustusFault faustus_ledger_paying_change(const FaustusChart *chart, const Faust
   return FF_NONE;
 }
 
-/* TRUE when the money lines leave each account with what it had. */
+/* ---------------------------------------------------------------------------- */
+/* WHAT A TRANSACTION IS                                                         */
+/* ---------------------------------------------------------------------------- */
+
+/* Summary: TRUE when the money lines leave each account with what it had. */
 static boolean f_ledger_accounts_keep(const FaustusTransaction *transaction) {
   uint32 index;
   uint32 other;
@@ -1260,6 +1378,10 @@ FaustusTransactionKind faustus_ledger_transaction_kind(const FaustusChart *chart
   return f_ledger_accounts_keep(transaction) ? FTK_MOVE : FTK_TRANSFER;
 }
 
+/* ---------------------------------------------------------------------------- */
+/* BALANCE CHECKS                                                                */
+/* ---------------------------------------------------------------------------- */
+
 FaustusFault faustus_ledger_balance_check(const FaustusChart *chart, const FaustusBalances *balances, const FaustusCheck *check, FaustusAmount bank,
                                           FaustusDay today, FaustusAmount *out_difference) {
   const FaustusAccount *account = f_ledger_account_find(chart, check->account);
@@ -1281,7 +1403,7 @@ FaustusFault faustus_ledger_balance_check(const FaustusChart *chart, const Faust
 
   is_exact = nexus_int128_subtract(nexus_int128_from_int64(bank),
                                    nexus_int128_from_int64(faustus_balances_account(balances, check->account, check->currency)), &difference);
-  NEXUS_PROGRAM_INVARIANT_ALWAYS(is_exact, "faustus: a difference of two amounts left 128 bits");
+  NEXUS_PROGRAM_INVARIANT(is_exact, "faustus: a difference of two amounts left 128 bits");
 
   /* Booked, it stands on two lines, one of them with its sign turned. */
   if (!nexus_int128_to_int64(difference, &value) || value == INT64_MIN_VAL) {
@@ -1316,8 +1438,8 @@ uint32 faustus_ledger_check_mark(const FaustusTransaction *transaction, NexusUUI
 
     *line = transaction->lines[index];
 
-    if (is_entry && line->account_kind == FAK_MONEY && line->currency == currency && nexus_uint128_compare(line->account, account) &&
-        line->moved != FAUSTUS_DAY_NONE && line->moved <= through && (line->flags & FAUSTUS_LINE_CHECKED) == 0u) {
+    if (is_entry && f_ledger_line_is_money(line, account, currency) && line->moved != FAUSTUS_DAY_NONE && line->moved <= through &&
+        (line->flags & FAUSTUS_LINE_CHECKED) == 0u) {
       line->flags |= FAUSTUS_LINE_CHECKED;
       marked++;
     }
@@ -1337,8 +1459,7 @@ boolean faustus_ledger_entry_late(const FaustusTransaction *transaction, NexusUU
   for (index = 0u; index < transaction->line_count; index++) {
     const FaustusLine *line = &transaction->lines[index];
 
-    if (line->account_kind == FAK_MONEY && line->currency == currency && nexus_uint128_compare(line->account, account) &&
-        line->moved != FAUSTUS_DAY_NONE && line->moved < last_checked) {
+    if (f_ledger_line_is_money(line, account, currency) && line->moved != FAUSTUS_DAY_NONE && line->moved < last_checked) {
       return TRUE;
     }
   }

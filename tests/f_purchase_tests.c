@@ -2,8 +2,9 @@
 
 #include <faustus.h>
 
-#define F_CHECK(condition) NEXUS_PROGRAM_ASSERT_ALWAYS((condition), "check failed: " #condition)
-#define F_TODAY            ((FaustusDay)20000)
+#include "./f_test.h"
+
+#define F_TODAY ((FaustusDay)20000)
 
 /*
 One card purchase of EUR 23.50, bought yesterday and not yet debited, in books
@@ -26,14 +27,6 @@ typedef struct FShop {
   NexusUUID       unassigned;
   NexusUUID       groceries;
 } FShop;
-
-static NexusUUID f_id(uint8 number) {
-  byte bytes[16] = {0};
-
-  bytes[15] = number;
-
-  return nexus_identity_uuid_bytes_read(bytes);
-}
 
 static void f_shop_make(FShop *shop) {
   uint32 index;

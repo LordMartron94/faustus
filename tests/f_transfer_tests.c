@@ -3,7 +3,7 @@
 
 #include <faustus.h>
 
-#define F_CHECK(condition) NEXUS_PROGRAM_ASSERT_ALWAYS((condition), "check failed: " #condition)
+#include "./f_test.h"
 
 #define F_TODAY    ((FaustusDay)20000)
 #define F_ACCOUNTS 4u
@@ -33,14 +33,6 @@ typedef struct FHome {
   NexusUUID groceries;
   NexusUUID gone; /* closed */
 } FHome;
-
-static NexusUUID f_id(uint8 number) {
-  byte bytes[16] = {0};
-
-  bytes[15] = number;
-
-  return nexus_identity_uuid_bytes_read(bytes);
-}
 
 static void f_home_make(FHome *home) {
   nexus_memory_object_clear(*home);
@@ -229,6 +221,48 @@ static void f_transfer_check(void) {
   nexus_data_arena_release(&home.arena);
 }
 
+static FaustusFault f_home_again(FHome *home, const FaustusTransaction *before, NexusUUID from, NexusUUID into, FaustusAmount amount,
+                                 uint32 capacity) {
+  return faustus_ledger_transfer_again(&home->chart, before, from, into, amount, home->euro, F_TODAY, F_TODAY, home->lines, capacity, &home->count);
+}
+
+/* A transfer made again, for a correction, keeps what the money was for. */
+static void f_again_check(void) {
+  FHome              home;
+  FaustusLine        lines[F_LINES];
+  FaustusTransaction before;
+  NexusUUID          any = nexus_identity_uuid_nil();
+
+  f_home_make(&home);
+  f_home_hold(&home, home.current, home.unassigned, home.euro, 600);
+  f_home_hold(&home, home.current, home.holiday, home.euro, 400);
+  F_CHECK(f_home_transfer(&home, home.current, home.savings, any, 1000, F_LINES) == FF_NONE && home.count == 4u);
+  nexus_memory_bytes_copy(home.lines, lines, home.count * NEXUS_SIZEOF(*lines));
+  faustus_ledger_transaction_init(&before, f_id(103), F_TODAY, lines, home.count);
+
+  /* Whatever the accounts hold by now, the same amount is split as it was. */
+  f_home_hold(&home, home.current, home.groceries, home.euro, 5000);
+  F_CHECK(f_home_again(&home, &before, home.current, home.savings, 1000, F_LINES) == FF_NONE && home.count == 4u);
+  F_CHECK(f_home_line(&home, home.current, home.unassigned, -600) && f_home_line(&home, home.savings, home.unassigned, 600));
+  F_CHECK(f_home_line(&home, home.current, home.holiday, -400) && f_home_line(&home, home.savings, home.holiday, 400));
+
+  /* Another amount is split in the same proportion. */
+  F_CHECK(f_home_again(&home, &before, home.current, home.savings, 500, F_LINES) == FF_NONE && home.count == 4u);
+  F_CHECK(f_home_line(&home, home.current, home.unassigned, -300) && f_home_line(&home, home.current, home.holiday, -200));
+  f_home_apply(&home);
+
+  /* To an account that is not counted it arrives in one line. */
+  F_CHECK(f_home_again(&home, &before, home.current, home.broker, 1000, F_LINES) == FF_NONE && home.count == 3u);
+  F_CHECK(f_home_line(&home, home.current, home.holiday, -400) && f_home_line(&home, home.broker, any, 1000));
+  F_CHECK(f_home_again(&home, &before, home.current, home.savings, 1000, 3u) == FF_CAPACITY && home.count == 4u);
+
+  /* Nothing to keep: another account pays, so what it is for is chosen anew. */
+  F_CHECK(f_home_again(&home, &before, home.broker, home.current, 1000, F_LINES) == FF_NONE && home.count == 0u);
+  F_CHECK(f_home_again(&home, &before, home.current, home.current, 1, F_LINES) == FF_SAME_PLACE);
+  F_CHECK(f_home_again(&home, &before, home.current, f_id(99), 1, F_LINES) == FF_ACCOUNT_UNKNOWN);
+  nexus_data_arena_release(&home.arena);
+}
+
 static void f_exchange_check(void) {
   FHome        home;
   FaustusFault fault;
@@ -285,6 +319,7 @@ static void f_arrival_check(void) {
 int main(void) {
   f_move_check();
   f_transfer_check();
+  f_again_check();
   f_exchange_check();
   f_arrival_check();
 

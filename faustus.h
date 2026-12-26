@@ -183,6 +183,9 @@ typedef uint32 FaustusCurrency;
 /* A currency code is three capital letters and its NUL. */
 #define FAUSTUS_CURRENCY_CODE_CAPACITY 4u
 
+/* A FaustusCurrency holds its three letters this many bits apart, the first highest. */
+#define FAUSTUS_CURRENCY_LETTER_BITS 8u
+
 /*
 Summary: faustus_money_currency_parse reads a code such as "EUR".
 Returns: FALSE for a code Faustus has no smallest unit for.
@@ -190,11 +193,17 @@ Returns: FALSE for a code Faustus has no smallest unit for.
 extern boolean faustus_money_currency_parse(const char *code, FaustusCurrency *out_currency);
 
 /* Summary: faustus_money_currency_write gives a currency's code back. */
-extern void faustus_money_currency_write(FaustusCurrency currency, char out_code[FAUSTUS_CURRENCY_CODE_CAPACITY]);
+static NEXUS_MAYBE_UNUSED void faustus_money_currency_write(FaustusCurrency currency, char out_code[FAUSTUS_CURRENCY_CODE_CAPACITY]) {
+  out_code[0] = (char)(currency >> (2u * FAUSTUS_CURRENCY_LETTER_BITS));
+  out_code[1] = (char)(currency >> FAUSTUS_CURRENCY_LETTER_BITS);
+  out_code[2] = (char)currency;
+  out_code[3] = '\0';
+}
 
 /*
 Summary: faustus_money_currency_digits gives how many decimals its amounts have:
   2 for EUR, 0 for JPY. It is the scale for reading and writing decimal text.
+Errors: a value that is not a currency is a programmer error (asserts).
 */
 extern uint32 faustus_money_currency_digits(FaustusCurrency currency);
 
@@ -217,7 +226,8 @@ typedef struct FaustusRate {
 /*
 Summary: faustus_money_convert gives an amount of rate->from in rate->to,
   rounded half away from zero.
-Returns: FF_NONE or FF_OVERFLOW.
+Errors: a rate from or to what is not a currency is a programmer error
+  (asserts). Returns FF_NONE or FF_OVERFLOW.
 */
 extern FaustusFault faustus_money_convert(FaustusAmount amount, const FaustusRate *rate, FaustusAmount *out_amount);
 
@@ -324,9 +334,11 @@ typedef struct FaustusChart {
 /* LEDGER                                                                        */
 /* ---------------------------------------------------------------------------- */
 
-/* A line's flags. */
-#define FAUSTUS_LINE_CHECKED   ((uint32)1u) /* covered by a balance check that matched */
-#define FAUSTUS_LINE_ESTIMATED ((uint32)2u) /* money that has not moved, whose amount is a guess until it does */
+/* Summary: a line's flags, or'ed together in FaustusLine.flags. */
+typedef enum FaustusLineFlag {
+  FAUSTUS_LINE_CHECKED   = 1, /* covered by a balance check that matched */
+  FAUSTUS_LINE_ESTIMATED = 2  /* money that has not moved, whose amount is a guess until it does */
+} FaustusLineFlag;
 
 /*
 Summary: one part of a transaction: an amount on an account.
@@ -355,15 +367,17 @@ typedef struct FaustusLine {
   uint32             flags;
 } FaustusLine;
 
-/* A transaction's flags. */
-#define FAUSTUS_TRANSACTION_VOID        ((uint32)1u)   /* recorded by mistake; kept, counts for nothing */
-#define FAUSTUS_TRANSACTION_UNEXPECTED  ((uint32)2u)   /* a purchase the owner marked unexpected */
-#define FAUSTUS_TRANSACTION_DUPLICATE   ((uint32)4u)   /* saved although it looked like another */
-#define FAUSTUS_TRANSACTION_LATE        ((uint32)8u)   /* dated before a balance check it arrived after */
-#define FAUSTUS_TRANSACTION_DIVIDE      ((uint32)16u)  /* its money on Unassigned enters the waterfall */
-#define FAUSTUS_TRANSACTION_DIVISION    ((uint32)32u)  /* a move the waterfall made */
-#define FAUSTUS_TRANSACTION_RETURN      ((uint32)64u)  /* a move of unspent money back to be divided */
-#define FAUSTUS_TRANSACTION_UNEXPLAINED ((uint32)128u) /* a difference a balance check found and the owner booked */
+/* Summary: a transaction's flags, or'ed together in FaustusTransaction.flags. */
+typedef enum FaustusTransactionFlag {
+  FAUSTUS_TRANSACTION_VOID        = 1,  /* recorded by mistake; kept, counts for nothing */
+  FAUSTUS_TRANSACTION_UNEXPECTED  = 2,  /* a purchase the owner marked unexpected */
+  FAUSTUS_TRANSACTION_DUPLICATE   = 4,  /* saved although it looked like another */
+  FAUSTUS_TRANSACTION_LATE        = 8,  /* dated before a balance check it arrived after */
+  FAUSTUS_TRANSACTION_DIVIDE      = 16, /* its money on Unassigned enters the waterfall */
+  FAUSTUS_TRANSACTION_DIVISION    = 32, /* a move the waterfall made */
+  FAUSTUS_TRANSACTION_RETURN      = 64, /* a move of unspent money back to be divided */
+  FAUSTUS_TRANSACTION_UNEXPLAINED = 128 /* a difference a balance check found and the owner booked */
+} FaustusTransactionFlag;
 
 /*
 Summary: one event in the ledger.
@@ -498,7 +512,7 @@ Summary: faustus_ledger_category_check says whether a category stands rightly in
 Description:
   Every category above it is in the chart, none of them twice, and each says of
   income what the one under it says.
-Returns: FF_NONE, FF_CATEGORY_UNKNOWN, FF_CATEGORY_LOOP or FF_CATEGORY_INCOME.
+Errors: returns FF_NONE, FF_CATEGORY_UNKNOWN, FF_CATEGORY_LOOP or FF_CATEGORY_INCOME.
 */
 extern FaustusFault faustus_ledger_category_check(const FaustusChart *chart, NexusUUID category);
 
@@ -518,7 +532,7 @@ Description:
 Params:
   out_line  out, may be NULL; on a fault, the line at fault, or line_count when
     it is the transaction as a whole
-Returns: FF_NONE, or the first rule broken.
+Errors: returns FF_NONE, or the first rule broken.
 */
 extern FaustusFault faustus_ledger_transaction_check(const FaustusChart *chart, const FaustusTransaction *transaction, uint32 *out_line);
 
@@ -535,6 +549,8 @@ Params:
   before    the transaction as stored; NULL for a new one
   after     as it would be stored
   out_line  as for faustus_ledger_transaction_check, of `after`
+Errors: a before and an after of different IDs is a programmer error (asserts).
+  Returns FF_NONE, or the first rule broken.
 */
 extern FaustusFault faustus_ledger_change_check(const FaustusChart *chart, const FaustusTransaction *before, const FaustusTransaction *after,
                                                 FaustusDay today, uint32 *out_line);
@@ -552,7 +568,7 @@ Description:
   names it. The old one passes faustus_ledger_edit_check first.
 Params: linked  the transactions whose refunds names this one; others are
   passed over. May be NULL when linked_count is 0.
-Returns: FF_NONE, FF_VOID_FINAL, FF_REFUNDED or, of edit_check, FF_REFUND_FIXED.
+Errors: returns FF_NONE, FF_VOID_FINAL, FF_REFUNDED or, of edit_check, FF_REFUND_FIXED.
 */
 extern FaustusFault faustus_ledger_void_check(const FaustusTransaction *transaction, const FaustusTransaction *linked, uint32 linked_count);
 extern FaustusFault faustus_ledger_edit_check(const FaustusTransaction *transaction, const FaustusTransaction *linked, uint32 linked_count);
@@ -566,7 +582,7 @@ Description:
   no more than was paid. A void transaction is bound by neither.
 Params: linked  the transaction it corrects or refunds, and the others that name
   that one so; more are passed over. May be NULL when linked_count is 0.
-Returns: FF_NONE, FF_CORRECTS_LIVE, FF_NOT_PURCHASE, FF_VOID_FINAL,
+Errors: returns FF_NONE, FF_CORRECTS_LIVE, FF_NOT_PURCHASE, FF_VOID_FINAL,
   FF_REFUND_OVER or FF_OVERFLOW.
 */
 extern FaustusFault faustus_ledger_links_check(const FaustusTransaction *transaction, const FaustusTransaction *linked, uint32 linked_count);
@@ -610,9 +626,9 @@ Description:
 Params:
   lines   in and out; changed in place only on success
   amount  what was debited or credited, with the sign the line has
-Returns: FF_NONE, FF_NOT_ESTIMATED, FF_AMOUNT_ZERO or FF_OVERFLOW.
-Errors: an index out of range or a sign turned round is a programmer error
-  (asserts).
+Errors: an index out of range, a sign turned round or a line with no other side
+  is a programmer error (asserts).
+  Returns FF_NONE, FF_NOT_ESTIMATED, FF_AMOUNT_ZERO or FF_OVERFLOW.
 */
 extern FaustusFault faustus_ledger_estimate_correct(FaustusLine *lines, uint32 line_count, uint32 line_index, FaustusAmount amount);
 
@@ -628,7 +644,7 @@ Description:
 Params:
   out_transaction  out; the purchase with out_lines as its lines
   out_lines        out; purchase->line_count lines
-Returns: FF_NONE, FF_SAME_PLACE, FF_ACCOUNT_UNKNOWN, FF_NOT_PURCHASE (nothing
+Errors: returns FF_NONE, FF_SAME_PLACE, FF_ACCOUNT_UNKNOWN, FF_NOT_PURCHASE (nothing
   is spent in it) or FF_MONEY_LEFT.
 */
 extern FaustusFault faustus_ledger_paying_change(const FaustusChart *chart, const FaustusTransaction *purchase, NexusUUID from, NexusUUID into,
@@ -652,10 +668,10 @@ Params:
   moved       the day it arrived; FAUSTUS_DAY_NONE while it has not
   out_lines   out; up to capacity lines
   out_count   out; how many there are, or are needed
-Returns: FF_NONE, FF_VOID_FINAL, FF_NOT_PURCHASE (no spending from money in
+Errors: an amount of zero or less is a programmer error (asserts).
+  Returns FF_NONE, FF_VOID_FINAL, FF_NOT_PURCHASE (no spending from money in
   one currency, or a refund itself), FF_STILL_ESTIMATED, FF_REFUND_OVER,
   FF_CAPACITY or FF_OVERFLOW.
-Errors: an amount of zero or less is a programmer error (asserts).
 */
 extern FaustusFault faustus_ledger_refund_lines(const FaustusTransaction *purchase, const FaustusTransaction *linked, uint32 linked_count,
                                                 const FaustusAccount *account, FaustusAmount amount, FaustusDay moved, FaustusLine *out_lines,
@@ -684,8 +700,8 @@ extern FaustusBalances *faustus_balances_create(NexusDataArena *arena, FaustusDa
 /*
 Summary: faustus_balances_add counts a transaction; faustus_balances_remove takes
   the same one out again.
-Returns: FF_NONE, or FF_OVERFLOW with the balances unchanged.
 Errors: removing what was not added is a programmer error that is not detected.
+  Returns FF_NONE, or FF_OVERFLOW with the balances unchanged.
 */
 extern FaustusFault faustus_balances_add(FaustusBalances *balances, const FaustusTransaction *transaction);
 extern FaustusFault faustus_balances_remove(FaustusBalances *balances, const FaustusTransaction *transaction);
@@ -754,7 +770,7 @@ Params:
   balances        every stored transaction, counted as of check->day
   bank            what the bank says the account held at the end of that day
   out_difference  out; the bank's figure less the books'; only on FF_NONE
-Returns: FF_NONE, FF_DAY_FUTURE, FF_ACCOUNT_UNKNOWN, FF_CURRENCY_NOT_HELD or
+Errors: returns FF_NONE, FF_DAY_FUTURE, FF_ACCOUNT_UNKNOWN, FF_CURRENCY_NOT_HELD or
   FF_OVERFLOW.
 */
 extern FaustusFault faustus_ledger_balance_check(const FaustusChart *chart, const FaustusBalances *balances, const FaustusCheck *check,
@@ -768,8 +784,8 @@ Params:
   check       one that faustus_ledger_balance_check accepted
   difference  what it gave, not 0
   out_lines   out; the account's line first
-Errors: an account that is not in the chart, or a difference of 0, is a
-  programmer error (asserts).
+Errors: an account that is not in the chart, or a difference of 0 or of
+  INT64_MIN_VAL, is a programmer error (asserts).
 */
 extern void faustus_ledger_difference_lines(const FaustusChart *chart, const FaustusCheck *check, FaustusAmount difference, FaustusLine out_lines[2]);
 
@@ -797,8 +813,8 @@ Description:
   to the smallest ID. To make several moves, add each to the balances before
   asking for the next.
 Params: day  the day of the move, which its lines carry as moved
-Returns: FF_NONE, FF_SAME_PLACE, FF_NO_MONEY_ACCOUNT or FF_CAPACITY.
 Errors: an amount of zero or less is a programmer error (asserts).
+  Returns FF_NONE, FF_SAME_PLACE, FF_NO_MONEY_ACCOUNT or FF_CAPACITY.
 */
 extern FaustusFault faustus_ledger_move_lines(const FaustusChart *chart, const FaustusBalances *balances, NexusUUID from, NexusUUID into,
                                               FaustusAmount amount, FaustusCurrency currency, FaustusDay day, FaustusLine *out_lines, uint32 capacity,
@@ -821,12 +837,31 @@ Description:
   Closed virtual accounts are not chosen; what the others do not cover is
   Unassigned's. Lines of one virtual account stand together, the source first.
 Params: left, arrived  each side's day; FAUSTUS_DAY_NONE while it has not happened
-Returns: FF_NONE, FF_SAME_PLACE, FF_ACCOUNT_UNKNOWN or FF_CAPACITY.
 Errors: an amount of zero or less is a programmer error (asserts).
+  Returns FF_NONE, FF_SAME_PLACE, FF_ACCOUNT_UNKNOWN or FF_CAPACITY.
 */
 extern FaustusFault faustus_ledger_transfer_lines(const FaustusChart *chart, const FaustusBalances *balances, NexusUUID from, NexusUUID into,
                                                   NexusUUID virtual_account, FaustusAmount amount, FaustusCurrency currency, FaustusDay left,
                                                   FaustusDay arrived, FaustusLine *out_lines, uint32 capacity, uint32 *out_count);
+
+/*
+Summary: faustus_ledger_transfer_again gives the lines of a transfer that takes
+  the place of `before`, keeping what its money was for: for a correction.
+Description:
+  The amount is split over the virtual accounts `before` took from `from`, or,
+  from an account that is not counted, brought into `into`, in proportion
+  (faustus_money_apportion): the same amount is split as it was. When `before`
+  says nothing of that side, such as when another account now pays, out_count is
+  0 and faustus_ledger_transfer_lines chooses anew.
+Params:
+  before         the transaction it replaces
+  left, arrived  as for faustus_ledger_transfer_lines
+Errors: an amount of zero or less is a programmer error (asserts). Returns
+  FF_NONE, FF_SAME_PLACE, FF_ACCOUNT_UNKNOWN or FF_CAPACITY.
+*/
+extern FaustusFault faustus_ledger_transfer_again(const FaustusChart *chart, const FaustusTransaction *before, NexusUUID from, NexusUUID into,
+                                                  FaustusAmount amount, FaustusCurrency currency, FaustusDay left, FaustusDay arrived,
+                                                  FaustusLine *out_lines, uint32 capacity, uint32 *out_count);
 
 /* The lines of a currency exchange. */
 #define FAUSTUS_EXCHANGE_LINES 4u
@@ -842,9 +877,9 @@ Params:
   left, arrived  as for faustus_ledger_transfer_lines
   out_lines      out; FAUSTUS_EXCHANGE_LINES lines: source, destination, then
     the two of the exchange
-Returns: FF_NONE or FF_ACCOUNT_UNKNOWN.
 Errors: an amount of zero or less, or one currency twice, is a programmer error
   (asserts).
+  Returns FF_NONE or FF_ACCOUNT_UNKNOWN.
 */
 extern FaustusFault faustus_ledger_exchange_lines(const FaustusChart *chart, NexusUUID from, NexusUUID into, NexusUUID virtual_account,
                                                   FaustusAmount sent, FaustusCurrency currency, FaustusAmount received,
@@ -1149,7 +1184,10 @@ extern void faustus_figures_bill_add(FaustusFigures *figures, const FaustusBill 
 /* Returns: the figures so far; the accumulator's, until the next add. */
 extern const FaustusPeriodFigures *faustus_figures_get(const FaustusFigures *figures);
 
-#define FAUSTUS_SHARE_DATE_UNMET ((uint32)1u) /* the target's date can no longer be met */
+/* Summary: what is so of a bucket's share. */
+typedef enum FaustusShareFlag {
+  FAUSTUS_SHARE_DATE_UNMET = 1 /* the target's date can no longer be met */
+} FaustusShareFlag;
 
 /* Summary: what one bucket asked and got. */
 typedef struct FaustusBucketShare {

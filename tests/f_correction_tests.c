@@ -2,7 +2,7 @@
 
 #include <faustus.h>
 
-#define F_CHECK(condition) NEXUS_PROGRAM_ASSERT_ALWAYS((condition), "check failed: " #condition)
+#include "./f_test.h"
 
 #define F_TODAY ((FaustusDay)20000)
 #define F_LINES 8u
@@ -26,14 +26,6 @@ typedef struct FEntry {
   FaustusLine        lines[F_LINES];
   FaustusTransaction transaction;
 } FEntry;
-
-static NexusUUID f_id(uint8 number) {
-  byte bytes[16] = {0};
-
-  bytes[15] = number;
-
-  return nexus_identity_uuid_bytes_read(bytes);
-}
 
 static void f_home_make(FHome *home) {
   nexus_memory_object_clear(*home);
