@@ -639,3 +639,346 @@ uint32 faustus_ledger_moved_mark(const FaustusTransaction *transaction, NexusUUI
 
   return marked;
 }
+
+/* What a transaction does to the balance of one account in one currency. */
+static NexusInt128 f_ledger_account_change(const FaustusTransaction *transaction, NexusUUID account, FaustusCurrency currency) {
+  NexusInt128 sum = nexus_int128_from_int64(0);
+  uint32      index;
+
+  for (index = 0u; index < transaction->line_count; index++) {
+    const FaustusLine *line = &transaction->lines[index];
+
+    if (line->account_kind == FAK_MONEY && line->currency == currency && nexus_uint128_compare(line->account, account)) {
+      boolean is_exact = nexus_int128_add(sum, nexus_int128_from_int64(line->amount), &sum);
+
+      NEXUS_PROGRAM_INVARIANT_ALWAYS(is_exact, "faustus: a sum of lines left 128 bits");
+    }
+  }
+
+  return sum;
+}
+
+boolean faustus_ledger_duplicate_check(const FaustusTransaction *first, const FaustusTransaction *second) {
+  boolean is_void = ((first->flags | second->flags) & FAUSTUS_TRANSACTION_VOID) != 0u;
+  boolean is_near = first->day <= second->day + FAUSTUS_DUPLICATE_DAYS && second->day <= first->day + FAUSTUS_DUPLICATE_DAYS;
+  uint32  index;
+
+  if (is_void || !is_near || nexus_uint128_compare(first->id, second->id)) {
+    return FALSE;
+  }
+
+  for (index = 0u; index < first->line_count; index++) {
+    const FaustusLine *line = &first->lines[index];
+    NexusInt128        change;
+
+    if (line->account_kind != FAK_MONEY) {
+      continue;
+    }
+
+    change = f_ledger_account_change(first, line->account, line->currency);
+
+    if (nexus_int128_compare(change, nexus_int128_from_int64(0)) != 0 &&
+        nexus_int128_compare(change, f_ledger_account_change(second, line->account, line->currency)) == 0) {
+      return TRUE;
+    }
+  }
+
+  return FALSE;
+}
+
+FaustusFault faustus_ledger_void_check(const FaustusTransaction *transaction, const FaustusTransaction *linked, uint32 linked_count) {
+  uint32 index;
+
+  if ((transaction->flags & FAUSTUS_TRANSACTION_VOID) != 0u) {
+    return FF_VOID_FINAL;
+  }
+
+  for (index = 0u; index < linked_count; index++) {
+    if ((linked[index].flags & FAUSTUS_TRANSACTION_VOID) == 0u && nexus_uint128_compare(linked[index].refunds, transaction->id)) {
+      return FF_REFUNDED;
+    }
+  }
+
+  return FF_NONE;
+}
+
+FaustusFault faustus_ledger_edit_check(const FaustusTransaction *transaction, const FaustusTransaction *linked, uint32 linked_count) {
+  FaustusFault fault = faustus_ledger_void_check(transaction, linked, linked_count);
+
+  if (fault == FF_NONE && !nexus_identity_uuid_is_nil(transaction->refunds)) {
+    fault = FF_REFUND_FIXED;
+  }
+
+  return fault;
+}
+
+/* What is left of a purchase under each virtual account or category, one part for each. */
+typedef struct FaustusLeft {
+  FaustusPart   *parts;
+  FaustusAmount *amounts;
+  uint32         count;
+} FaustusLeft;
+
+/* A sum of one transaction's 64-bit amounts, or of its refunds', which 128 bits hold. */
+static void f_ledger_total_add(NexusInt128 *total, int64 amount) {
+  boolean is_exact = nexus_int128_add(*total, nexus_int128_from_int64(amount), total);
+
+  NEXUS_PROGRAM_INVARIANT_ALWAYS(is_exact, "faustus: a sum of lines left 128 bits");
+}
+
+static void f_ledger_left_add(FaustusLeft *left, NexusUUID name, FaustusAmount amount) {
+  uint32 index;
+
+  for (index = 0u; index < left->count; index++) {
+    if (nexus_uint128_compare(left->parts[index].id, name)) {
+      break;
+    }
+  }
+
+  if (index == left->count) {
+    left->parts[index].id = name;
+    left->amounts[index]  = 0;
+    left->count++;
+  }
+
+  left->amounts[index] += amount;
+}
+
+/* Splits an amount in proportion to what is left of each, which it does not pass. */
+static FaustusFault f_ledger_left_split(FaustusLeft *left, FaustusAmount amount) {
+  uint32 index;
+
+  for (index = 0u; index < left->count; index++) {
+    left->parts[index].weight = left->amounts[index] > 0 ? (uint64)left->amounts[index] : 0u;
+  }
+
+  return faustus_money_apportion(amount, left->parts, left->count, left->amounts);
+}
+
+FaustusFault faustus_ledger_refund_lines(const FaustusTransaction *purchase, const FaustusTransaction *linked, uint32 linked_count,
+                                         const FaustusAccount *account, FaustusAmount amount, FaustusDay moved, FaustusLine *out_lines,
+                                         uint32 capacity, uint32 *out_count) {
+  NexusDataArena  arena;
+  FaustusLeft     spent_on;
+  FaustusLeft     paid_from;
+  FaustusCurrency currency = purchase->line_count > 0u ? purchase->lines[0].currency : FAUSTUS_CURRENCY_NONE;
+  NexusUUID       none     = nexus_identity_uuid_nil();
+  NexusInt128     spent    = nexus_int128_from_int64(0);
+  NexusInt128     paid     = nexus_int128_from_int64(0); /* below zero: it left */
+  FaustusFault    fault    = FF_NONE;
+  uint32          count    = 0u;
+  uint32          index;
+  uint32          other;
+
+  NEXUS_PROGRAM_PRECONDITION_ALWAYS(amount > 0, "faustus: a refund is of an amount above zero");
+
+  if ((purchase->flags & FAUSTUS_TRANSACTION_VOID) != 0u) {
+    return FF_VOID_FINAL;
+  }
+
+  if (!nexus_identity_uuid_is_nil(purchase->refunds)) {
+    return FF_NOT_A_PURCHASE;
+  }
+
+  nexus_data_arena_initialize(&arena);
+  spent_on.parts    = (FaustusPart *)nexus_data_arena_allocate(&arena, ((uint_large)purchase->line_count + 1u) * NEXUS_SIZEOF(FaustusPart));
+  spent_on.amounts  = (FaustusAmount *)nexus_data_arena_allocate(&arena, ((uint_large)purchase->line_count + 1u) * NEXUS_SIZEOF(FaustusAmount));
+  spent_on.count    = 0u;
+  paid_from.parts   = (FaustusPart *)nexus_data_arena_allocate(&arena, ((uint_large)purchase->line_count + 1u) * NEXUS_SIZEOF(FaustusPart));
+  paid_from.amounts = (FaustusAmount *)nexus_data_arena_allocate(&arena, ((uint_large)purchase->line_count + 1u) * NEXUS_SIZEOF(FaustusAmount));
+  paid_from.count   = 0u;
+
+  /*
+  What was paid: money out, to the outside world, all in one currency. The
+  totals are kept within 64 bits, so that no part of them leaves it either.
+  */
+  for (index = 0u; fault == FF_NONE && index < purchase->line_count; index++) {
+    const FaustusLine *line     = &purchase->lines[index];
+    boolean            is_world = line->account_kind == FAK_OUTSIDE;
+
+    if (line->currency != currency || (!is_world && line->account_kind != FAK_MONEY) || (is_world && line->amount < 0) ||
+        (!is_world && line->amount > 0)) {
+      fault = FF_NOT_A_PURCHASE;
+    } else if (is_world) {
+      f_ledger_total_add(&spent, line->amount);
+    } else {
+      f_ledger_total_add(&paid, line->amount);
+    }
+
+    if (nexus_int128_compare(spent, nexus_int128_from_int64(INT64_MAX_VAL)) > 0 ||
+        nexus_int128_compare(paid, nexus_int128_from_int64(-INT64_MAX_VAL)) < 0) {
+      fault = FF_OVERFLOW;
+    }
+
+    if (fault == FF_NONE && is_world) {
+      f_ledger_left_add(&spent_on, line->category, line->amount);
+    } else if (fault == FF_NONE) {
+      NexusUUID holder = nexus_identity_uuid_is_nil(line->virtual_account) ? faustus_ledger_unassigned_id() : line->virtual_account;
+
+      f_ledger_left_add(&paid_from, holder, -line->amount);
+    }
+  }
+
+  if (fault == FF_NONE && (spent_on.count == 0u || paid_from.count == 0u || nexus_int128_compare(spent, nexus_int128_from_int64(0)) == 0)) {
+    fault = FF_NOT_A_PURCHASE;
+  }
+
+  /* Less what the refunds before this one returned: `spent` is then what is left. */
+  for (other = 0u; fault == FF_NONE && other < linked_count; other++) {
+    const FaustusTransaction *earlier = &linked[other];
+
+    if ((earlier->flags & FAUSTUS_TRANSACTION_VOID) != 0u || !nexus_uint128_compare(earlier->refunds, purchase->id)) {
+      continue;
+    }
+
+    for (index = 0u; fault == FF_NONE && index < earlier->line_count; index++) {
+      const FaustusLine *line = &earlier->lines[index];
+
+      if (line->account_kind == FAK_OUTSIDE) {
+        f_ledger_total_add(&spent, line->amount);
+      }
+
+      if (line->amount == INT64_MIN_VAL || nexus_int128_compare(spent, nexus_int128_from_int64(0)) < 0) {
+        fault = FF_REFUND_OVER;
+      } else if (line->account_kind == FAK_OUTSIDE) {
+        f_ledger_left_add(&spent_on, line->category, line->amount);
+      } else if (line->amount > 0 && !nexus_identity_uuid_is_nil(line->virtual_account)) {
+        f_ledger_left_add(&paid_from, line->virtual_account, -line->amount);
+      }
+    }
+  }
+
+  if (fault == FF_NONE && nexus_int128_compare(nexus_int128_from_int64(amount), spent) > 0) {
+    fault = FF_REFUND_OVER;
+  }
+
+  if (fault == FF_NONE && !account->counted) {
+    /* It is for nothing there: one line. */
+    paid_from.parts[0].id = none;
+    paid_from.amounts[0]  = 1;
+    paid_from.count       = 1u;
+  }
+
+  if (fault == FF_NONE) {
+    fault = f_ledger_left_split(&paid_from, amount);
+  }
+
+  if (fault == FF_NONE) {
+    fault = f_ledger_left_split(&spent_on, amount);
+  }
+
+  /* The lines are counted, and written only when all of them fit. */
+  if (fault == FF_NONE) {
+    for (index = 0u; index < paid_from.count; index++) {
+      count += paid_from.amounts[index] != 0 ? 1u : 0u;
+    }
+
+    for (index = 0u; index < spent_on.count; index++) {
+      count += spent_on.amounts[index] != 0 ? 1u : 0u;
+    }
+
+    *out_count = count;
+    fault      = count > capacity ? FF_CAPACITY : FF_NONE;
+  }
+
+  if (fault == FF_NONE) {
+    count = 0u;
+
+    for (index = 0u; index < paid_from.count; index++) {
+      if (paid_from.amounts[index] != 0) {
+        out_lines[count] = faustus_ledger_line_money(account->id, paid_from.parts[index].id, currency, paid_from.amounts[index], moved);
+        count++;
+      }
+    }
+
+    for (index = 0u; index < spent_on.count; index++) {
+      if (spent_on.amounts[index] != 0) {
+        out_lines[count] = faustus_ledger_line_other(FAK_OUTSIDE, none, spent_on.parts[index].id, currency, -spent_on.amounts[index]);
+        count++;
+      }
+    }
+  }
+
+  nexus_data_arena_release(&arena);
+
+  return fault;
+}
+
+FaustusFault faustus_ledger_links_check(const FaustusTransaction *transaction, const FaustusTransaction *linked, uint32 linked_count) {
+  const FaustusTransaction *corrected = NULL;
+  const FaustusTransaction *purchase  = NULL;
+  FaustusTransaction       *others;
+  NexusDataArena            arena;
+  FaustusAccount            account;
+  NexusInt128               returned    = nexus_int128_from_int64(0);
+  boolean                   is_replaced = FALSE;
+  FaustusFault              fault;
+  int64                     amount = 0;
+  uint32                    count  = 0u;
+  uint32                    needed = 0u;
+  uint32                    index;
+
+  if ((transaction->flags & FAUSTUS_TRANSACTION_VOID) != 0u) {
+    return FF_NONE;
+  }
+
+  for (index = 0u; index < linked_count; index++) {
+    const FaustusTransaction *each    = &linked[index];
+    boolean                   is_live = (each->flags & FAUSTUS_TRANSACTION_VOID) == 0u;
+
+    if (nexus_uint128_compare(each->id, transaction->corrects)) {
+      corrected = each;
+    }
+
+    if (nexus_uint128_compare(each->id, transaction->refunds)) {
+      purchase = each;
+    }
+
+    is_replaced =
+        is_replaced || (is_live && !nexus_uint128_compare(each->id, transaction->id) && nexus_uint128_compare(each->corrects, transaction->corrects));
+  }
+
+  if (!nexus_identity_uuid_is_nil(transaction->corrects) &&
+      (corrected == NULL || (corrected->flags & FAUSTUS_TRANSACTION_VOID) == 0u || is_replaced)) {
+    return FF_CORRECTS_LIVE;
+  }
+
+  if (nexus_identity_uuid_is_nil(transaction->refunds)) {
+    return FF_NONE;
+  }
+
+  if (purchase == NULL) {
+    return FF_NOT_A_PURCHASE;
+  }
+
+  for (index = 0u; index < transaction->line_count; index++) {
+    if (transaction->lines[index].account_kind == FAK_OUTSIDE) {
+      f_ledger_total_add(&returned, transaction->lines[index].amount);
+    }
+  }
+
+  if (!nexus_int128_negate(returned, &returned) || !nexus_int128_to_int64(returned, &amount)) {
+    return FF_OVERFLOW;
+  }
+
+  if (amount <= 0) {
+    return FF_NOT_A_PURCHASE;
+  }
+
+  /* As if it were made now, after the others: only whether it may be is asked. */
+  nexus_data_arena_initialize(&arena);
+  others = (FaustusTransaction *)nexus_data_arena_allocate(&arena, ((uint_large)linked_count + 1u) * NEXUS_SIZEOF(*others));
+
+  for (index = 0u; index < linked_count; index++) {
+    if (!nexus_uint128_compare(linked[index].id, transaction->id)) {
+      others[count] = linked[index];
+      count++;
+    }
+  }
+
+  nexus_memory_object_clear(account);
+  fault = faustus_ledger_refund_lines(purchase, others, count, &account, amount, FAUSTUS_DAY_NONE, NULL, 0u, &needed);
+  nexus_data_arena_release(&arena);
+
+  return fault == FF_CAPACITY ? FF_NONE : fault;
+}

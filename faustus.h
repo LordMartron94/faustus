@@ -131,6 +131,11 @@ typedef enum FaustusFault {
   FF_CATEGORY_LOOP,     /* a category under itself */
   FF_CATEGORY_INCOME,   /* income under spending, or spending under income */
   FF_SAME_PLACE,        /* money moved or transferred to where it already is */
+  FF_REFUNDED,          /* a purchase with a refund that counts is not voided or changed */
+  FF_REFUND_FIXED,      /* a refund is voided, never rewritten */
+  FF_NOT_A_PURCHASE,    /* only spending from a money account is refunded */
+  FF_REFUND_OVER,       /* the refunds of a purchase would pass what was paid */
+  FF_CORRECTS_LIVE,     /* a correction of a transaction that is missing or still counts */
 
   FF_COUNT
 } FaustusFault;
@@ -517,6 +522,38 @@ extern FaustusFault faustus_ledger_change_check(const FaustusChart *chart, const
                                                 FaustusDay today, uint32 *out_line);
 
 /*
+Summary: faustus_ledger_void_check says whether a transaction may be voided;
+  faustus_ledger_edit_check whether it may be rewritten, in place or by a
+  correction.
+Description:
+  A void one is final. A purchase stays as it is while a refund of it counts:
+  void the refund first. A refund is voided and entered again, never rewritten.
+  These are beside faustus_ledger_change_check, which the write itself still
+  passes and which refuses rewriting a checked transaction in place.
+    A correction is two writes: the old one voided, and a new one whose corrects
+  names it. The old one passes faustus_ledger_edit_check first.
+Params: linked  the transactions whose refunds names this one; others are
+  passed over. May be NULL when linked_count is 0.
+Returns: FF_NONE, FF_VOID_FINAL, FF_REFUNDED or, of edit_check, FF_REFUND_FIXED.
+*/
+extern FaustusFault faustus_ledger_void_check(const FaustusTransaction *transaction, const FaustusTransaction *linked, uint32 linked_count);
+extern FaustusFault faustus_ledger_edit_check(const FaustusTransaction *transaction, const FaustusTransaction *linked, uint32 linked_count);
+
+/*
+Summary: faustus_ledger_links_check says whether what a stored transaction says
+  it corrects or refunds bears that out: for a check of stored books.
+Description:
+  What it corrects is there and void, and no other counting transaction corrects
+  it. What it refunds is a purchase that counts, and its refunds together return
+  no more than was paid. A void transaction is bound by neither.
+Params: linked  the transaction it corrects or refunds, and the others that name
+  that one so; more are passed over. May be NULL when linked_count is 0.
+Returns: FF_NONE, FF_CORRECTS_LIVE, FF_NOT_A_PURCHASE, FF_VOID_FINAL,
+  FF_REFUND_OVER or FF_OVERFLOW.
+*/
+extern FaustusFault faustus_ledger_links_check(const FaustusTransaction *transaction, const FaustusTransaction *linked, uint32 linked_count);
+
+/*
 Summary: faustus_ledger_check_mark gives a transaction's lines with those a
   matching balance check covers marked: the account's and currency's that moved
   on or before `through`. A void transaction gets none.
@@ -557,15 +594,28 @@ extern FaustusFault faustus_ledger_estimate_correct(FaustusLine *lines, uint32 l
 Summary: faustus_ledger_refund_lines gives the lines that return `amount` of a
   purchase to the categories and virtual accounts it was spent from, in
   proportion, into one money account.
+Description:
+  In proportion to what of each the refunds before it have left, so that
+  refunding all of a purchase returns to each exactly what it gave. Money lines
+  come first, one for each virtual account on a counted account and else one;
+  then the lines of the categories. What was paid without a virtual account
+  returns to Unassigned.
 Params:
   purchase    the purchase refunded
+  linked      the refunds already made of it; void ones and others are passed
+    over. May be NULL when linked_count is 0.
   account     the money account the money comes back to
+  moved       the day it arrived; FAUSTUS_DAY_NONE while it has not
   out_lines   out; up to capacity lines
   out_count   out; how many there are, or are needed
-Returns: FF_NONE, FF_CAPACITY or FF_OVERFLOW.
+Returns: FF_NONE, FF_VOID_FINAL, FF_NOT_A_PURCHASE (no spending from money in
+  one currency, or a refund itself), FF_REFUND_OVER, FF_CAPACITY or
+  FF_OVERFLOW.
+Errors: an amount of zero or less is a programmer error (asserts).
 */
-extern FaustusFault faustus_ledger_refund_lines(const FaustusTransaction *purchase, const FaustusAccount *account, FaustusAmount amount,
-                                                FaustusDay moved, FaustusLine *out_lines, uint32 capacity, uint32 *out_count);
+extern FaustusFault faustus_ledger_refund_lines(const FaustusTransaction *purchase, const FaustusTransaction *linked, uint32 linked_count,
+                                                const FaustusAccount *account, FaustusAmount amount, FaustusDay moved, FaustusLine *out_lines,
+                                                uint32 capacity, uint32 *out_count);
 
 /* ---------------------------------------------------------------------------- */
 /* BALANCES                                                                      */

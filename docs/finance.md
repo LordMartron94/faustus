@@ -97,11 +97,14 @@ transaction as stored (`NULL` for a new one) and as it would be stored.
   store. A foreign estimate is corrected first with
   `faustus_ledger_estimate_correct`.
 - **Edit** an unchecked purchase, or change its paying account: the same call.
-- **Void:** the same call with `FAUSTUS_TRANSACTION_VOID` set.
-- **Correct a checked transaction:** void it, and add the right one with
-  `corrects` set to the old ID. Both are checked, in one operation.
+- **Void:** `faustus_ledger_void_check`, then the same call with
+  `FAUSTUS_TRANSACTION_VOID` set. A rewrite asks `faustus_ledger_edit_check`
+  first. Both take the refunds that name the transaction.
+- **Correct:** `faustus_ledger_edit_check`, void it, and add the right one with
+  `corrects` set to the old ID. Both writes are checked, in one operation.
 - **Refund:** `faustus_ledger_refund_lines` gives lines back to the purchase's
-  categories and virtual accounts; the new transaction sets `refunds`.
+  categories and virtual accounts, given the refunds already made of it; the new
+  transaction sets `refunds`.
 
 A **transfer** is money lines on two accounts, each side with its own `moved`
 day, from `faustus_ledger_transfer_lines`; between the two days the money is in
@@ -178,8 +181,9 @@ not.
 - **A likely duplicate:** `faustus_ledger_duplicate_check` against each
   transaction around that day.
 - **The module's `check`** (start, nightly, restore): run
-  `faustus_ledger_transaction_check` on every transaction, and append the fault's
-  description with the transaction's title.
+  `faustus_ledger_transaction_check` on every transaction, and
+  `faustus_ledger_links_check` on every one that corrects or refunds another, and
+  append the fault's description with the transaction's title.
 
 ## Previews
 
@@ -259,4 +263,8 @@ These are settled by the design and may be overruled.
 - A move picks the open money accounts holding the most of the source first; a
   transfer between counted accounts the virtual accounts with the most there.
 - An exchange with no virtual account named is Unassigned's.
-- A likely duplicate is the same account and amount within 3 days.
+- A likely duplicate is the same account and amount within 3 days. A move, which
+  leaves the account as it was, is none.
+- A purchase with a counting refund is neither voided nor changed, and a refund
+  is voided and entered again rather than changed.
+- A correction puts no new entry on a closed account: the owner opens it first.

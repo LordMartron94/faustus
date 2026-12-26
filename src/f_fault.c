@@ -33,6 +33,11 @@ const char *faustus_fault_describe(FaustusFault fault) {
       "A category cannot be under itself.",
       "Income and spending categories are separate: one is under a category like itself.",
       "Money goes from one place to another, not to where it already is.",
+      "It has a refund: void the refund first.",
+      "A refund is voided and entered again, not changed.",
+      "Only a purchase can be refunded.",
+      "The refunds would be more than was paid.",
+      "What it corrects is missing or still counts.",
   };
 
   NEXUS_PROGRAM_PRECONDITION_ALWAYS(fault < FF_COUNT, "faustus: not a fault");
