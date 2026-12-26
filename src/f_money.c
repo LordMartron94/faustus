@@ -161,3 +161,83 @@ FaustusFault faustus_money_convert(FaustusAmount amount, const FaustusRate *rate
 
   return FF_NONE;
 }
+
+/* TRUE when the part at `first` gets a unit left over before that at `second`: the larger fraction, then the smaller ID. */
+static boolean f_money_fraction_precedes(const NexusInt128 *fractions, const FaustusPart *parts, uint32 first, uint32 second) {
+  int32     order = nexus_int128_compare(fractions[first], fractions[second]);
+  NexusUUID one   = parts[first].id;
+  NexusUUID other = parts[second].id;
+
+  if (order != 0) {
+    return order > 0;
+  }
+
+  if (!nexus_uint128_compare(one, other)) {
+    return one.hi != other.hi ? one.hi < other.hi : one.lo < other.lo;
+  }
+
+  return first < second;
+}
+
+FaustusFault faustus_money_apportion(FaustusAmount amount, const FaustusPart *parts, uint32 part_count, FaustusAmount *out_shares) {
+  NexusInt128    total = nexus_int128_from_int64(0);
+  NexusInt128   *fractions;
+  NexusDataArena arena;
+  FaustusAmount  left = amount;
+  FaustusAmount  unit = amount < 0 ? -1 : 1;
+  uint32         last = part_count;
+  uint32         index;
+  boolean        is_exact = TRUE;
+
+  for (index = 0u; index < part_count; index++) {
+    is_exact = is_exact && nexus_int128_add(total, nexus_int128_from_uint64(parts[index].weight), &total);
+  }
+
+  NEXUS_PROGRAM_PRECONDITION_ALWAYS(is_exact && nexus_int128_compare(total, nexus_int128_from_int64(0)) > 0,
+                                    "faustus: an amount is split by parts with weight");
+
+  nexus_data_arena_initialize(&arena);
+  fractions = (NexusInt128 *)nexus_data_arena_allocate(&arena, (uint_large)part_count * NEXUS_SIZEOF(*fractions));
+
+  for (index = 0u; index < part_count; index++) {
+    NexusInt128 product  = nexus_int128_from_int64(0);
+    NexusInt128 quotient = nexus_int128_from_int64(0);
+
+    /* A 64-bit amount times a 64-bit weight fits 128 bits, and a share is no larger than the amount. */
+    is_exact = nexus_int128_multiply(nexus_int128_from_int64(amount), nexus_int128_from_uint64(parts[index].weight), &product) &&
+               nexus_int128_divide_modulo(product, total, &quotient, &fractions[index]) && nexus_int128_to_int64(quotient, &out_shares[index]);
+
+    /* A fraction has the sign of the amount; what counts is its size. */
+    if (is_exact && amount < 0) {
+      is_exact = nexus_int128_negate(fractions[index], &fractions[index]);
+    }
+
+    NEXUS_PROGRAM_INVARIANT_ALWAYS(is_exact, "faustus: a share left 128 bits");
+    left -= out_shares[index];
+  }
+
+  /* Fewer units are left than there are parts: one each, in order of their fractions. */
+  for (;;) {
+    uint32 next = part_count;
+
+    if (left == 0) {
+      break;
+    }
+
+    for (index = 0u; index < part_count; index++) {
+      if ((last == part_count || f_money_fraction_precedes(fractions, parts, last, index)) &&
+          (next == part_count || f_money_fraction_precedes(fractions, parts, index, next))) {
+        next = index;
+      }
+    }
+
+    NEXUS_PROGRAM_INVARIANT_ALWAYS(next < part_count, "faustus: a unit left over found no part");
+    out_shares[next] += unit;
+    left -= unit;
+    last = next;
+  }
+
+  nexus_data_arena_release(&arena);
+
+  return FF_NONE;
+}
