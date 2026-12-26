@@ -169,3 +169,78 @@ FaustusFault faustus_money_convert(FaustusAmount amount, const FaustusRate *rate
 
   return f_money_quotient_round(scaled, down, out_amount);
 }
+
+/* One part's share of the magnitude, rounded down, and the fraction it lost, as a part of the total weight. */
+static void f_money_part_divide(uint64 magnitude, uint64 weight, NexusInt128 total, uint64 *out_share, NexusInt128 *out_remainder) {
+  NexusInt128 scaled   = nexus_int128_from_int64(0);
+  NexusInt128 quotient = nexus_int128_from_int64(0);
+  boolean     is_exact;
+
+  /* At most 2^63 times less than 2^64, which fits 128 bits with their sign; the quotient is at most the magnitude. */
+  is_exact = nexus_int128_multiply(nexus_int128_from_uint64(magnitude), nexus_int128_from_uint64(weight), &scaled) &&
+             nexus_int128_divide_modulo(scaled, total, &quotient, out_remainder) && nexus_int128_to_uint64(quotient, out_share);
+  NEXUS_PROGRAM_INVARIANT_ALWAYS(is_exact, "faustus: a split left 128 bits");
+}
+
+FaustusFault faustus_money_apportion(FaustusAmount amount, const FaustusPart *parts, uint32 part_count, FaustusAmount *out_shares) {
+  uint64      magnitude = amount < 0 ? (uint64)0u - (uint64)amount : (uint64)amount;
+  uint64      left      = magnitude;
+  NexusInt128 total     = nexus_int128_from_int64(0);
+  uint32      index;
+  uint32      other;
+  boolean     is_exact = TRUE;
+
+  for (index = 0u; index < part_count; index++) {
+    is_exact = is_exact && nexus_int128_add(total, nexus_int128_from_uint64(parts[index].weight), &total);
+  }
+
+  NEXUS_PROGRAM_INVARIANT_ALWAYS(is_exact, "faustus: the weights of a split left 128 bits");
+  NEXUS_PROGRAM_PRECONDITION_ALWAYS(nexus_int128_compare(total, nexus_int128_from_int64(0)) > 0, "faustus: a split with no weight");
+
+  for (index = 0u; index < part_count; index++) {
+    NexusInt128 remainder;
+    uint64      share = 0u;
+
+    f_money_part_divide(magnitude, parts[index].weight, total, &share, &remainder);
+    left -= share;
+    out_shares[index] = (FaustusAmount)share;
+  }
+
+  /*
+  Fewer units are left than there are parts with a fraction. A part gets one when
+  fewer parts than that stand before it.
+  */
+  for (index = 0u; index < part_count && left > 0u; index++) {
+    NexusInt128 own;
+    uint64      share  = 0u;
+    uint64      before = 0u;
+
+    f_money_part_divide(magnitude, parts[index].weight, total, &share, &own);
+
+    for (other = 0u; other < part_count; other++) {
+      NexusInt128 theirs;
+      uint64      ignored = 0u;
+      int32       order;
+
+      f_money_part_divide(magnitude, parts[other].weight, total, &ignored, &theirs);
+      order = nexus_int128_compare(theirs, own);
+
+      if (order > 0 || (order == 0 && (f_id_precedes(parts[other].id, parts[index].id) ||
+                                       (nexus_uint128_compare(parts[other].id, parts[index].id) && other < index)))) {
+        before++;
+      }
+    }
+
+    if (before < left) {
+      /* The share as the division gave it, so that units already added to others change nothing. */
+      out_shares[index] = (FaustusAmount)(share + 1u);
+    }
+  }
+
+  /* The sign: a share is at most the magnitude, which only the smallest amount takes past the largest. */
+  for (index = 0u; amount < 0 && index < part_count; index++) {
+    out_shares[index] = (uint64)out_shares[index] > (uint64)INT64_MAX_VAL ? INT64_MIN_VAL : -out_shares[index];
+  }
+
+  return FF_NONE;
+}

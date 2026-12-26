@@ -2,6 +2,8 @@
 
 #include <faustus.h>
 
+#include "./f_internal.h"
+
 static const FaustusAccount *f_ledger_account_find(const FaustusChart *chart, NexusUUID id) {
   uint32 index;
 
@@ -341,14 +343,9 @@ FaustusFault faustus_ledger_change_check(const FaustusChart *chart, const Faustu
   return fault;
 }
 
-/* A total order of IDs, which breaks ties the same way each time. */
-static boolean f_ledger_id_precedes(NexusUUID first, NexusUUID second) {
-  return first.hi != second.hi ? first.hi < second.hi : first.lo < second.lo;
-}
-
 /* TRUE when an amount of this ID is taken after the bound's: the larger amount first, then the smaller ID. */
 static boolean f_ledger_share_follows(FaustusAmount amount, NexusUUID id, FaustusAmount bound, NexusUUID bound_id) {
-  return amount < bound || (amount == bound && f_ledger_id_precedes(bound_id, id));
+  return amount < bound || (amount == bound && f_id_precedes(bound_id, id));
 }
 
 /* An account whose money may be divided anew in this currency: counted, open and holding it. */
