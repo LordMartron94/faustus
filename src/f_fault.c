@@ -55,6 +55,8 @@ const char *faustus_fault_describe(FaustusFault fault) {
       "A rule changes from the current period or a later one.",
       "That is more than is owed.",
       "No payment falls in time to repay it by that day.",
+      "The rule it changes is not there any more.",
+      "The rule it adds is there already.",
   };
 
   NEXUS_PROGRAM_PRECONDITION_ALWAYS(fault < FF_COUNT, "faustus: not a fault");
