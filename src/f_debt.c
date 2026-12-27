@@ -324,6 +324,29 @@ FaustusFault faustus_debt_project(const FaustusDebtTerms *terms, uint32 term_cou
   return FF_NONE;
 }
 
+FaustusFault f_debt_required_payments(const FaustusDebtTerms *terms, uint32 term_count, FaustusAmount owed, FaustusDay today, FaustusDay paused_until,
+                                      FaustusAmount *out_payments, uint32 day_count) {
+  FaustusDebtState state;
+  uint32           offset;
+
+  f_debt_state_start(&state, terms, term_count, terms[0].debt, owed, today);
+
+  for (offset = 1u; state.owed > 0 && !state.is_runaway && offset < day_count; offset++) {
+    FaustusDay    day      = today + (FaustusDay)offset;
+    FaustusAmount required = day <= paused_until ? 0 : f_debt_required(&state, day);
+
+    if (required > 0) {
+      f_debt_accrue(&state, day);
+
+      if (!state.is_runaway) {
+        out_payments[offset] = required - f_debt_pay(&state, required, day);
+      }
+    }
+  }
+
+  return state.is_runaway ? FF_OVERFLOW : FF_NONE;
+}
+
 FaustusFault faustus_debt_payment_by(const FaustusDebtTerms *terms, uint32 term_count, FaustusAmount owed, FaustusDay today, FaustusDay by,
                                      FaustusAmount *out_payment) {
   FaustusDebtState state;

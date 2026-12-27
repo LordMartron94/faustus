@@ -2069,7 +2069,7 @@ static NEXUS_MAYBE_UNUSED FaustusFault faustus_debt_check(FaustusAmount owed) {
 }
 
 /* ---------------------------------------------------------------------------- */
-/* RUNWAY AND SUGGESTIONS (outline)                                              */
+/* RUNWAY AND SUGGESTIONS (suggestions are outlined)                             */
 /* ---------------------------------------------------------------------------- */
 
 /* Summary: what a scenario spends from one virtual account each budget period. */
@@ -2079,40 +2079,148 @@ typedef struct FaustusSpending {
 } FaustusSpending;
 
 /*
-Summary: a scenario, filled in by the caller: it has made the choices (what to
-  keep, lower or drop, what to sell, which incomes to assume).
-Fields:
-  money      counted money, debts without a plan already taken off
-  spending   per virtual account and budget period; bills excluded
-  commitments  continuing costs, incomes and required debt payments
-  amounts    single amounts in or out, such as a sold asset
+Summary: what a scenario sets a virtual account's spending per budget period, or
+  a schedule's amount, to. An amount of 0 drops it.
 */
-typedef struct FaustusScenario {
-  FaustusAmount            money;
-  const FaustusSpending   *spending;
-  const FaustusCommitment *commitments;
-  const FaustusSingle     *amounts;
+typedef struct FaustusRunwayChoice {
+  NexusUUID     subject; /* a virtual account or a schedule */
+  FaustusAmount amount;  /* 0 or above */
+} FaustusRunwayChoice;
 
-  const FaustusPeriodRule *rules;
-
-  uint32     spending_count;
-  uint32     commitment_count;
-  uint32     rule_count;
-  uint32     amount_count;
-  FaustusDay start;
-} FaustusScenario;
-
-typedef struct FaustusRunway {
-  FaustusDay end; /* FAUSTUS_DAY_NONE: does not run out */
-  uint32     months;
-} FaustusRunway;
+/* Summary: a debt with a plan: its required payments follow its terms. */
+typedef struct FaustusRunwayDebt {
+  const FaustusDebtTerms *terms;
+  FaustusAmount           owed; /* as of the start; 0 or below: repaid */
+  FaustusCurrency         currency;
+  uint32                  term_count;
+  boolean                 is_claim; /* owed to the owner: the payments come in */
+} FaustusRunwayDebt;
 
 /*
-Summary: how long the money lasts, period by period.
-Params: out_left  out, may be NULL; the money at the end of each of capacity periods, for the graph
+Summary: a scenario, filled in by the caller.
+Fields:
+  money        what can be lived on at the start: counted money, what of
+    holdings and assets counts in an emergency, debts without a plan taken off
+  spending     per virtual account and budget period; bills excluded
+  commitments  costs and, when the scenario counts on them, incomes. A transfer
+    between own accounts is passed over, and so is a schedule that repays: the
+    debts give the required payments
+  amounts      single amounts in (above zero) or out, from the start on
+  choices      override spending, by virtual account, and schedules' amounts
+  rates        into currency, for schedules and debts in another one
+  target_months  0: no target
+  paused_until   no debt asks a payment on or before it, while interest runs;
+    FAUSTUS_DAY_NONE: no pause
 */
-extern FaustusFault faustus_runway_project(const FaustusScenario *scenario, FaustusRunway *out_runway, FaustusAmount *out_left, uint32 capacity,
-                                           uint32 *out_count);
+typedef struct FaustusScenario {
+  FaustusAmount              money;
+  const FaustusSpending     *spending;
+  const FaustusCommitment   *commitments;
+  const FaustusSingle       *amounts;
+  const FaustusRunwayChoice *choices;
+  const FaustusRunwayDebt   *debts;
+  const FaustusRate         *rates;
+  const FaustusPeriodRule   *rules;
+
+  uint32 spending_count;
+  uint32 commitment_count;
+  uint32 amount_count;
+  uint32 choice_count;
+  uint32 debt_count;
+  uint32 rate_count;
+  uint32 rule_count;
+  uint32 target_months;
+
+  FaustusDay      start;
+  FaustusDay      paused_until;
+  FaustusCurrency currency;
+} FaustusScenario;
+
+/* How far a runway looks. */
+#define FAUSTUS_RUNWAY_YEARS 50
+
+/*
+Fields:
+  end     the first day the money does not cover; FAUSTUS_DAY_NONE: does not run
+    out
+  gap     the money missing to last target_months, or 0
+  months  whole months from the start to end
+*/
+typedef struct FaustusRunway {
+  FaustusDay    end;
+  FaustusAmount gap;
+  uint32        months;
+} FaustusRunway;
+
+/* Summary: the money left at the end of one budget period; the first starts on the scenario's start. */
+typedef struct FaustusRunwayStep {
+  FaustusPeriod period;
+  FaustusAmount left;
+} FaustusRunwayStep;
+
+/*
+Summary: how long the money lasts, period by period, at today's prices and
+  without returns.
+Description:
+  Spending is spread evenly over the days of its period, and a period the start
+  falls in counts only its days from the start. A schedule's payment falls on its
+  day, a debt's on its terms' days until it is repaid. A payment still open from
+  before the start is paid at once, an income still open is not counted on.
+  Extra debt payments are no part of it.
+Params:
+  arena      for the working memory
+  out_steps  out, may be NULL when capacity is 0: the periods in order, for the
+    graph, ending with the one the money runs out in
+Returns: FF_NONE, what the periods or schedules say, FF_CURRENCY_UNKNOWN for a
+  missing rate, or FF_OVERFLOW.
+*/
+extern FaustusFault faustus_runway_project(NexusDataArena *arena, const FaustusScenario *scenario, FaustusRunway *out_runway,
+                                           FaustusRunwayStep *out_steps, uint32 capacity, uint32 *out_count);
+
+/* With fewer whole budget periods of history than this, spending comes from the budget rules. */
+#define FAUSTUS_RUNWAY_HISTORY_LEAST 3u
+
+/*
+Summary: the past a runway averages spending over: the whole budget periods
+  before today's that start within the 12 months before it and on or after the
+  first day with books.
+Params:
+  first_day    of the books; FAUSTUS_DAY_NONE: none
+  out_periods  out, may be NULL when capacity is 0; oldest first
+  out_count    out; at most capacity is written, all are counted
+*/
+extern FaustusFault faustus_runway_history(const FaustusPeriodRule *rules, uint32 rule_count, FaustusDay first_day, FaustusDay today,
+                                           FaustusPeriod *out_periods, uint32 capacity, uint32 *out_count);
+
+/* Summary: the average per period of a total over some, to the nearest unit; 0 when refunds exceed spending. */
+static NEXUS_MAYBE_UNUSED FaustusAmount faustus_runway_average(FaustusAmount total, uint32 periods) {
+  if (total <= 0 || periods == 0u) {
+    return 0;
+  }
+
+  return (total / (FaustusAmount)periods) + (((total % (FaustusAmount)periods) * 2) >= (FaustusAmount)periods ? 1 : 0);
+}
+
+/*
+Summary: what each virtual account spends per budget period by the rules alone,
+  for books without history: its fixed buckets, an own period's by year average.
+  Other buckets save, follow income or cover bills the schedules give.
+*/
+extern FaustusFault faustus_runway_budgeted(const FaustusRules *rules, FaustusSpending *out_spending, uint32 capacity, uint32 *out_count);
+
+/* Summary: what a scenario would have spent of what was spent: no more than its choice. */
+static NEXUS_MAYBE_UNUSED FaustusAmount faustus_runway_would(const FaustusRunwayChoice *choices, uint32 choice_count, NexusUUID subject,
+                                                             FaustusAmount spent) {
+  uint32 index;
+
+  for (index = 0u; index < choice_count; index++) {
+    if (nexus_uint128_compare(choices[index].subject, subject)) {
+      return choices[index].amount < spent ? choices[index].amount : spent;
+    }
+  }
+
+  return spent;
+}
 
 typedef enum FaustusSuggestionKind {
   FSK_OVERSPENT,
