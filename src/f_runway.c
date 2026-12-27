@@ -9,7 +9,7 @@ until the money no longer covers it.
 #include "./f_internal.h"
 
 /* The days looked at: the years, and their leap days. */
-#define FAUSTUS_RUNWAY_DAYS ((uint32)FAUSTUS_RUNWAY_YEARS * 365u + (uint32)FAUSTUS_RUNWAY_YEARS / 4u)
+#define FAUSTUS_RUNWAY_DAYS (((uint32)FAUSTUS_RUNWAY_YEARS * 365u) + ((uint32)FAUSTUS_RUNWAY_YEARS / 4u))
 /* Schedules are asked for this many days at a time, so that their occurrences fit a buffer. */
 #define FAUSTUS_RUNWAY_STRETCH  31
 #define FAUSTUS_RUNWAY_EXPECTED 96u
@@ -146,7 +146,9 @@ static FaustusFault f_runway_debt_add(const FaustusScenario *scenario, const Fau
 
 /* What of a period's amount falls on its first `days` of `length`, rounded down, so that the whole period comes to the amount. */
 static FaustusAmount f_runway_spread(FaustusAmount amount, int64 days, int64 length) {
-  return amount / length * days + amount % length * days / length;
+  NEXUS_PROGRAM_PRECONDITION_ALWAYS(length > 0, "faustus: a period without days");
+
+  return (amount / length * days) + ((amount % length * days) / length);
 }
 
 FaustusFault faustus_runway_project(NexusDataArena *arena, const FaustusScenario *scenario, FaustusRunway *out_runway, FaustusRunwayStep *out_steps,

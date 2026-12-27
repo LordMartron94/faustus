@@ -2195,7 +2195,7 @@ static NEXUS_MAYBE_UNUSED FaustusAmount faustus_runway_average(FaustusAmount tot
     return 0;
   }
 
-  return total / (FaustusAmount)periods + (total % (FaustusAmount)periods * 2 >= (FaustusAmount)periods ? 1 : 0);
+  return (total / (FaustusAmount)periods) + (((total % (FaustusAmount)periods) * 2) >= (FaustusAmount)periods ? 1 : 0);
 }
 
 /*
