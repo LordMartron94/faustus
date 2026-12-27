@@ -472,3 +472,399 @@ FaustusFault faustus_suggestion_repeated_moves(const FaustusHistory *history, Fa
 
   return list.count > capacity ? FF_CAPACITY : FF_NONE;
 }
+
+FaustusFault faustus_suggestion_shortfalls(const FaustusSuggestionBooks *books, const FaustusForecast *forecast, uint32 forecast_count,
+                                           FaustusSuggestion *out_suggestions, uint32 capacity, uint32 *out_count) {
+  FaustusSuggestionList list = {out_suggestions, capacity, 0u};
+  uint32                index;
+  uint32                other;
+
+  for (index = 0u; index < forecast_count; index++) {
+    NexusUUID     account = forecast[index].virtual_account;
+    FaustusAmount extra   = 0;
+    boolean       is_seen = FALSE;
+
+    for (other = 0u; !is_seen && other < index; other++) {
+      is_seen = nexus_uint128_compare(forecast[other].virtual_account, account);
+    }
+
+    if (is_seen || !f_suggestion_is_spoken_for(books, account)) {
+      continue;
+    }
+
+    for (other = index; other < forecast_count; other++) {
+      FaustusAmount periods = (FaustusAmount)forecast[other].period + 1;
+
+      if (nexus_uint128_compare(forecast[other].virtual_account, account) && forecast[other].missing > 0) {
+        FaustusAmount needed = ((forecast[other].missing - 1) / periods) + 1;
+
+        extra = needed > extra ? needed : extra;
+      }
+    }
+
+    if (extra > 0) {
+      f_suggestion_add(&list, FSK_SHORTFALL, account, nexus_identity_uuid_nil(), extra, faustus_suggestion_state(extra, 0));
+    }
+  }
+
+  *out_count = list.count;
+
+  return list.count > capacity ? FF_CAPACITY : FF_NONE;
+}
+
+/* The rate a debt's terms in force on a day ask; of the first terms before any. */
+static uint32 f_suggestion_rate(const FaustusDebtOwed *debt, FaustusDay day) {
+  uint32     rate = debt->term_count > 0u ? debt->terms[0].rate_millionths : 0u;
+  FaustusDay from = FAUSTUS_DAY_NONE;
+  uint32     index;
+
+  for (index = 0u; index < debt->term_count; index++) {
+    if (debt->terms[index].from <= day && debt->terms[index].from >= from) {
+      from = debt->terms[index].from;
+      rate = debt->terms[index].rate_millionths;
+    }
+  }
+
+  return rate;
+}
+
+/* Whether the first debt is paid before the second: by the owner's places when any has one, else by rate. */
+static boolean f_suggestion_debt_precedes(const FaustusSuggestionDebt *first, const FaustusSuggestionDebt *second, boolean is_own, FaustusDay today) {
+  uint32 first_key;
+  uint32 second_key;
+
+  if (is_own) {
+    first_key  = first->rank == 0u ? UINT32_MAX_VAL : first->rank;
+    second_key = second->rank == 0u ? UINT32_MAX_VAL : second->rank;
+  } else {
+    first_key  = UINT32_MAX_VAL - f_suggestion_rate(&first->owed, today);
+    second_key = UINT32_MAX_VAL - f_suggestion_rate(&second->owed, today);
+  }
+
+  return first_key != second_key ? first_key < second_key : f_id_precedes(first->owed.debt, second->owed.debt);
+}
+
+/* The interest paying an amount tomorrow saves; 0 when the debt is not repaid within what can be told. */
+static FaustusFault f_suggestion_saved(const FaustusDebtOwed *debt, FaustusAmount paid, FaustusDay today, FaustusAmount *out_saved) {
+  FaustusDebtOutlook without;
+  FaustusDebtOutlook with;
+  FaustusExtra       extra;
+  FaustusFault       fault;
+
+  *out_saved = 0;
+
+  if (debt->term_count == 0u) {
+    return FF_NONE;
+  }
+
+  nexus_memory_object_clear(extra);
+  extra.debt         = debt->debt;
+  extra.amount       = paid;
+  extra.rhythm.start = today + 1;
+
+  fault = faustus_debt_project(debt->terms, debt->term_count, debt->owed, today, NULL, 0u, &without);
+
+  if (fault == FF_NONE) {
+    fault = faustus_debt_project(debt->terms, debt->term_count, debt->owed, today, &extra, 1u, &with);
+  }
+
+  if (fault == FF_NONE && without.free_on != FAUSTUS_DAY_NONE && with.free_on != FAUSTUS_DAY_NONE && without.interest > with.interest) {
+    *out_saved = without.interest - with.interest;
+  }
+
+  return fault;
+}
+
+FaustusFault faustus_suggestion_debts(const FaustusSuggestionDebt *debts, uint32 debt_count, const FaustusBalances *balances,
+                                      FaustusCurrency currency, FaustusDay today, FaustusSuggestion *out_suggestions, uint32 capacity,
+                                      uint32 *out_count) {
+  FaustusSuggestionList         list  = {out_suggestions, capacity, 0u};
+  FaustusFault                  fault = FF_NONE;
+  const FaustusSuggestionDebt **order;
+  NexusDataArena                arena;
+  uint32                        index;
+  uint32                        other;
+
+  nexus_data_arena_initialize(&arena);
+  order = (const FaustusSuggestionDebt **)nexus_data_arena_allocate(&arena, ((uint_large)debt_count + 1u) * NEXUS_SIZEOF(*order));
+
+  for (index = 0u; fault == FF_NONE && index < debt_count; index++) {
+    NexusUUID     source = debts[index].extra_account;
+    FaustusAmount money;
+    uint32        count   = 0u;
+    boolean       is_own  = FALSE;
+    boolean       is_seen = nexus_identity_uuid_is_nil(source);
+
+    for (other = 0u; !is_seen && other < index; other++) {
+      is_seen = nexus_uint128_compare(debts[other].extra_account, source);
+    }
+
+    if (is_seen) {
+      continue;
+    }
+
+    money = faustus_balances_virtual(balances, source, currency);
+
+    for (other = index; other < debt_count; other++) {
+      is_own = is_own || (nexus_uint128_compare(debts[other].extra_account, source) && debts[other].rank > 0u);
+    }
+
+    for (other = index; other < debt_count; other++) {
+      uint32 at;
+
+      if (!nexus_uint128_compare(debts[other].extra_account, source) || debts[other].owed.owed <= 0) {
+        continue;
+      }
+
+      for (at = count; at > 0u && f_suggestion_debt_precedes(&debts[other], order[at - 1u], is_own, today); at--) {
+        order[at] = order[at - 1u];
+      }
+
+      order[at] = &debts[other];
+      count++;
+    }
+
+    /* What is overdue of any goes first; then each in turn. */
+    for (other = 0u; fault == FF_NONE && money > 0 && other < count * 2u; other++) {
+      const FaustusDebtOwed *debt    = &order[other % count]->owed;
+      boolean                is_late = other < count;
+      FaustusAmount          overdue = debt->overdue < debt->owed ? debt->overdue : debt->owed;
+      FaustusAmount          lacking = is_late ? overdue : debt->owed - (overdue > 0 ? overdue : 0);
+      FaustusAmount          paid    = money < lacking ? money : lacking;
+      FaustusAmount          saved   = 0;
+
+      if (paid <= 0) {
+        continue;
+      }
+
+      fault = f_suggestion_saved(debt, paid, today, &saved);
+      f_suggestion_add(&list, FSK_DEBT_ORDER, debt->debt, source, paid, faustus_suggestion_state(money, debt->overdue));
+
+      if (list.count <= list.capacity) {
+        list.out[list.count - 1u].gain = saved;
+      }
+
+      money -= paid;
+    }
+  }
+
+  nexus_data_arena_release(&arena);
+  *out_count = list.count;
+
+  return fault != FF_NONE ? fault : list.count > capacity ? FF_CAPACITY : FF_NONE;
+}
+
+/* How many payments make a spotted schedule. */
+#define FAUSTUS_SUGGESTION_PAYMENTS 3u
+
+/* The rhythms a schedule is spotted in, with the days between two payments of each. */
+typedef struct FaustusSuggestionRhythm {
+  FaustusRhythmUnit unit;
+  uint32            every;
+  int32             least;
+  int32             most;
+} FaustusSuggestionRhythm;
+
+static const FaustusSuggestionRhythm f_suggestion_rhythms[] = {
+    {FRU_WEEKS, 1u, 6, 8}, {FRU_WEEKS, 2u, 13, 15}, {FRU_MONTHS, 1u, 26, 35}, {FRU_MONTHS, 3u, 85, 97}, {FRU_YEARS, 1u, 355, 375}};
+
+/* The last three payments of the pair, the oldest first; how many there are of them. */
+static uint32 f_suggestion_last(const FaustusHistory *history, const FaustusHistoryPayment *pair,
+                                const FaustusHistoryPayment *out_last[FAUSTUS_SUGGESTION_PAYMENTS]) {
+  uint_large count = nexus_data_list_length_get(history->payments);
+  uint32     found = 0u;
+  uint_large index;
+  uint32     at;
+
+  for (index = 0u; index < count; index++) {
+    const FaustusHistoryPayment *payment = (const FaustusHistoryPayment *)nexus_data_list_at(history->payments, index);
+
+    if (!nexus_uint128_compare(payment->party, pair->party) || !nexus_uint128_compare(payment->account, pair->account)) {
+      continue;
+    }
+
+    if (found < FAUSTUS_SUGGESTION_PAYMENTS) {
+      for (at = found; at > 0u && out_last[at - 1u]->day > payment->day; at--) {
+        out_last[at] = out_last[at - 1u];
+      }
+
+      out_last[at] = payment;
+      found++;
+    } else if (payment->day >= out_last[0]->day) {
+      for (at = 0u; at + 1u < FAUSTUS_SUGGESTION_PAYMENTS && out_last[at + 1u]->day <= payment->day; at++) {
+        out_last[at] = out_last[at + 1u];
+      }
+
+      out_last[at] = payment;
+    }
+  }
+
+  return found;
+}
+
+/* The middle of three. */
+static FaustusAmount f_suggestion_middle(FaustusAmount first, FaustusAmount second, FaustusAmount third) {
+  FaustusAmount low  = first < second ? first : second;
+  FaustusAmount high = first < second ? second : first;
+
+  return third < low ? low : third > high ? high : third;
+}
+
+/* The schedule three payments make, the oldest first; FALSE when they make none. */
+static boolean f_suggestion_spot(const FaustusHistory *history, const FaustusHistoryPayment *const last[FAUSTUS_SUGGESTION_PAYMENTS],
+                                 FaustusSchedule *out_schedule) {
+  FaustusAmount middle = f_suggestion_middle(last[0]->amount, last[1]->amount, last[2]->amount);
+  int64         first  = last[1]->day - last[0]->day;
+  int64         second = last[2]->day - last[1]->day;
+  boolean       exact  = TRUE;
+  NexusDateTime date;
+  NexusDateTime next;
+  uint32        index;
+
+  for (index = 0u; index < FAUSTUS_SUGGESTION_PAYMENTS; index++) {
+    FaustusAmount off = last[index]->amount > middle ? last[index]->amount - middle : middle - last[index]->amount;
+
+    if (off > middle / FAUSTUS_SCHEDULE_MATCH_PART) {
+      return FALSE;
+    }
+
+    exact = exact && off == 0;
+  }
+
+  for (index = 0u; index < NEXUS_ARRAY_SIZE_ELEMENTS(f_suggestion_rhythms); index++) {
+    const FaustusSuggestionRhythm *rhythm = &f_suggestion_rhythms[index];
+
+    if (first < rhythm->least || first > rhythm->most || second < rhythm->least || second > rhythm->most) {
+      continue;
+    }
+
+    /* A payment one and a half intervals late has stopped. */
+    if (history->today - last[2]->day > rhythm->most + (rhythm->most / 2)) {
+      return FALSE;
+    }
+
+    nexus_memory_object_clear(*out_schedule);
+    out_schedule->rhythm.unit  = rhythm->unit;
+    out_schedule->rhythm.every = rhythm->every;
+
+    if (rhythm->unit == FRU_WEEKS) {
+      out_schedule->rhythm.start = last[2]->day + (7 * (FaustusDay)rhythm->every);
+    } else {
+      int32 months = rhythm->unit == FRU_YEARS ? 12 : (int32)rhythm->every;
+
+      if (!nexus_time_date_from_days(last[2]->day, &date) || !nexus_time_date_add_months(date, months, &next)) {
+        return FALSE;
+      }
+
+      out_schedule->rhythm.start = nexus_time_date_to_days(next);
+    }
+
+    out_schedule->party           = last[2]->party;
+    out_schedule->account         = last[2]->account;
+    out_schedule->virtual_account = last[2]->virtual_account;
+    out_schedule->category        = last[2]->category;
+    out_schedule->currency        = history->currency;
+    out_schedule->amount          = middle;
+    out_schedule->estimated       = !exact;
+    out_schedule->end             = FAUSTUS_DAY_NONE;
+
+    return TRUE;
+  }
+
+  return FALSE;
+}
+
+boolean faustus_suggestion_schedule(const FaustusHistory *history, const FaustusSchedule *kept, uint32 kept_count, uint32 *cursor,
+                                    FaustusSchedule *out_schedule, FaustusDay *out_last_paid) {
+  uint_large count = nexus_data_list_length_get(history->payments);
+  uint_large index;
+  uint32     other;
+
+  for (index = *cursor; index < count; index++) {
+    const FaustusHistoryPayment *payment = (const FaustusHistoryPayment *)nexus_data_list_at(history->payments, index);
+    const FaustusHistoryPayment *last[FAUSTUS_SUGGESTION_PAYMENTS];
+    boolean                      is_passed = FALSE;
+
+    /* The pair was looked at with its first payment. */
+    for (other = 0u; !is_passed && other < index; other++) {
+      const FaustusHistoryPayment *earlier = (const FaustusHistoryPayment *)nexus_data_list_at(history->payments, other);
+
+      is_passed = nexus_uint128_compare(earlier->party, payment->party) && nexus_uint128_compare(earlier->account, payment->account);
+    }
+
+    for (other = 0u; !is_passed && other < kept_count; other++) {
+      is_passed = nexus_uint128_compare(kept[other].party, payment->party) && nexus_uint128_compare(kept[other].account, payment->account);
+    }
+
+    if (is_passed || f_suggestion_last(history, payment, last) < FAUSTUS_SUGGESTION_PAYMENTS || !f_suggestion_spot(history, last, out_schedule)) {
+      continue;
+    }
+
+    *cursor        = (uint32)index + 1u;
+    *out_last_paid = last[2]->day;
+
+    return TRUE;
+  }
+
+  *cursor = (uint32)count;
+
+  return FALSE;
+}
+
+/* The estimate drifts when it is this part of it, or more, from what was paid. */
+#define FAUSTUS_SUGGESTION_DRIFT_PART 50
+
+boolean faustus_suggestion_estimate(const FaustusSchedule *schedule, const FaustusExpected *settled, uint32 settled_count,
+                                    FaustusAmount *out_amount) {
+  const FaustusExpected *last[FAUSTUS_SUGGESTION_PAYMENTS];
+  uint32                 found = 0u;
+  FaustusAmount          middle;
+  FaustusAmount          off;
+  uint32                 index;
+  uint32                 at;
+
+  if (!schedule->estimated) {
+    return FALSE;
+  }
+
+  /* The last three that nothing more is due of, the oldest first. */
+  for (index = 0u; index < settled_count; index++) {
+    const FaustusExpected *each = &settled[index];
+
+    if (each->skipped || each->settled <= 0 || faustus_schedule_lacking(each) > 0) {
+      continue;
+    }
+
+    if (found < FAUSTUS_SUGGESTION_PAYMENTS) {
+      for (at = found; at > 0u && last[at - 1u]->due > each->due; at--) {
+        last[at] = last[at - 1u];
+      }
+
+      last[at] = each;
+      found++;
+    } else if (each->due > last[0]->due) {
+      for (at = 0u; at + 1u < FAUSTUS_SUGGESTION_PAYMENTS && last[at + 1u]->due < each->due; at++) {
+        last[at] = last[at + 1u];
+      }
+
+      last[at] = each;
+    }
+  }
+
+  if (found < FAUSTUS_SUGGESTION_PAYMENTS || (last[0]->settled > schedule->amount) != (last[1]->settled > schedule->amount) ||
+      (last[1]->settled > schedule->amount) != (last[2]->settled > schedule->amount) || last[0]->settled == schedule->amount ||
+      last[1]->settled == schedule->amount || last[2]->settled == schedule->amount) {
+    return FALSE;
+  }
+
+  middle = f_suggestion_middle(last[0]->settled, last[1]->settled, last[2]->settled);
+  off    = middle > schedule->amount ? middle - schedule->amount : schedule->amount - middle;
+
+  if (off < schedule->amount / FAUSTUS_SUGGESTION_DRIFT_PART) {
+    return FALSE;
+  }
+
+  *out_amount = middle;
+
+  return TRUE;
+}

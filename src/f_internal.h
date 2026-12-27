@@ -65,6 +65,16 @@ typedef struct FaustusHistoryMove {
   FaustusDay    day;
 } FaustusHistoryMove;
 
+/* A purchase from a party. */
+typedef struct FaustusHistoryPayment {
+  NexusUUID     party;
+  NexusUUID     account;
+  NexusUUID     virtual_account;
+  NexusUUID     category;
+  FaustusAmount amount;
+  FaustusDay    day;
+} FaustusHistoryPayment;
+
 struct FaustusHistory {
   const FaustusChart      *chart;
   const FaustusPeriodRule *rules;
@@ -72,6 +82,7 @@ struct FaustusHistory {
   NexusDataList           *unexpected;
   NexusDataList           *refunds; /* by the ID of the purchase */
   NexusDataList           *moves;
+  NexusDataList           *payments;
 
   uint64          amounts; /* the sizes of everything kept: while they fit 64 bits, every sum does */
   uint32          rule_count;

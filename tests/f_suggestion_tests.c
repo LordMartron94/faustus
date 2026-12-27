@@ -286,10 +286,222 @@ static void f_test_repeated(void) {
   nexus_data_arena_release(&arena);
 }
 
+static void f_test_shortfalls(void) {
+  FaustusSuggestion out[F_CAPACITY_USED];
+  FaustusForecast   forecast[4];
+  NexusDataArena    arena;
+  FBudget           budget;
+  uint32            count = 0u;
+
+  nexus_data_arena_initialize(&arena);
+  f_budget(&arena, &budget);
+  nexus_memory_object_clear(forecast);
+  forecast[0].virtual_account = f_id(F_CAR);
+  forecast[0].period          = 1u;
+  forecast[0].missing         = 1000;
+  forecast[1].virtual_account = f_id(F_CAR);
+  forecast[1].period          = 3u;
+  forecast[1].missing         = 4001;
+  /* Neither bills nor a dated target: being short of it is not this suggestion's. */
+  forecast[2].virtual_account = f_id(F_SPARE);
+  forecast[2].missing         = 500;
+  forecast[3].virtual_account = f_id(F_RENT);
+  forecast[3].missing         = 0;
+
+  /* 1000 by the second period is 500 a period, 4001 by the fourth 1001. */
+  F_CHECK(faustus_suggestion_shortfalls(&budget.books, forecast, 4u, out, F_CAPACITY_USED, &count) == FF_NONE);
+  F_CHECK(count == 1u);
+  F_CHECK(f_says(&out[0], FSK_SHORTFALL, F_CAR, 0u, 1001));
+  nexus_data_arena_release(&arena);
+}
+
+#define F_DEBT_LOW  60u
+#define F_DEBT_HIGH 61u
+#define F_DEBT_LATE 62u
+
+static FaustusDebtTerms f_terms(uint8 debt, uint32 rate_millionths) {
+  FaustusDebtTerms terms;
+
+  nexus_memory_object_clear(terms);
+  terms.debt            = f_id(debt);
+  terms.rhythm.start    = F_DECEMBER;
+  terms.rhythm.every    = 1u;
+  terms.rhythm.unit     = FRU_MONTHS;
+  terms.from            = F_DECEMBER;
+  terms.payment         = 1000;
+  terms.rate_millionths = rate_millionths;
+
+  return terms;
+}
+
+static void f_test_debts(void) {
+  FaustusSuggestion     out[F_CAPACITY_USED];
+  FaustusSuggestionDebt debts[3];
+  FaustusDebtTerms      terms[3];
+  NexusDataArena        arena;
+  FBudget               budget;
+  uint32                count = 0u;
+  uint32                index;
+
+  nexus_data_arena_initialize(&arena);
+  f_budget(&arena, &budget);
+  nexus_memory_object_clear(debts);
+  terms[0] = f_terms(F_DEBT_LOW, 20000u);
+  terms[1] = f_terms(F_DEBT_HIGH, 120000u);
+  terms[2] = f_terms(F_DEBT_LATE, 0u);
+
+  for (index = 0u; index < 3u; index++) {
+    debts[index].owed.terms      = &terms[index];
+    debts[index].owed.term_count = 1u;
+    debts[index].owed.debt       = terms[index].debt;
+    debts[index].owed.owed       = 100000;
+    debts[index].extra_account   = f_id(F_SPARE);
+  }
+
+  debts[2].owed.overdue = 2000;
+
+  /* Nothing waits for extra repayment. */
+  F_CHECK(faustus_suggestion_debts(debts, 3u, budget.balances, f_currency(), F_TODAY, out, F_CAPACITY_USED, &count) == FF_NONE);
+  F_CHECK(count == 0u);
+
+  /* The overdue payment, then the highest rate, with what paying it now saves. */
+  f_holds(&budget, 1u, F_SPARE, 50000);
+  F_CHECK(faustus_suggestion_debts(debts, 3u, budget.balances, f_currency(), F_TODAY, out, F_CAPACITY_USED, &count) == FF_NONE);
+  F_CHECK(count == 2u);
+  F_CHECK(f_says(&out[0], FSK_DEBT_ORDER, F_DEBT_LATE, F_SPARE, 2000));
+  F_CHECK(f_says(&out[1], FSK_DEBT_ORDER, F_DEBT_HIGH, F_SPARE, 48000));
+  F_CHECK(out[0].gain == 0 && out[1].gain > 0);
+
+  /* The owner's own order goes before the rate. */
+  debts[0].rank = 1u;
+  F_CHECK(faustus_suggestion_debts(debts, 3u, budget.balances, f_currency(), F_TODAY, out, F_CAPACITY_USED, &count) == FF_NONE);
+  F_CHECK(count == 2u && f_says(&out[1], FSK_DEBT_ORDER, F_DEBT_LOW, F_SPARE, 48000));
+  nexus_data_arena_release(&arena);
+}
+
+static void f_bought(FaustusHistory *history, uint8 id, FaustusDay day, uint8 party, FaustusAmount amount) {
+  FaustusLine        lines[2];
+  FaustusTransaction entry;
+
+  lines[0] = faustus_ledger_line_money(f_id(F_BANK), f_id(F_FUN), f_currency(), -amount, day);
+  lines[1] = faustus_ledger_line_other(FAK_OUTSIDE, nexus_identity_uuid_nil(), f_id(F_CATEGORY), f_currency(), amount);
+  faustus_ledger_transaction_init(&entry, f_id(id), day, lines, 2u);
+  entry.party = f_id(party);
+  F_CHECK(faustus_history_add(history, &entry) == FF_NONE);
+}
+
+static boolean f_spotted(const FaustusHistory *history, const FaustusSchedule *kept, uint32 kept_count, FaustusSchedule *out_schedule) {
+  uint32     cursor    = 0u;
+  FaustusDay last_paid = 0;
+
+  return faustus_suggestion_schedule(history, kept, kept_count, &cursor, out_schedule, &last_paid);
+}
+
+static void f_test_spotted(void) {
+  FaustusSchedule schedule;
+  FaustusSchedule kept;
+  NexusDataArena  arena;
+  FaustusHistory *history;
+
+  nexus_data_arena_initialize(&arena);
+  history = f_history(&arena);
+  f_bought(history, 1u, F_OCTOBER + 2, F_PARTY, 1000);
+  f_bought(history, 2u, F_NOVEMBER + 2, F_PARTY, 1100);
+  F_CHECK(!f_spotted(history, NULL, 0u, &schedule));
+
+  /* Three of a similar amount, a month apart: the middle amount, from the next month. */
+  f_bought(history, 3u, F_DECEMBER + 2, F_PARTY, 1050);
+  F_CHECK(f_spotted(history, NULL, 0u, &schedule));
+  F_CHECK(nexus_uint128_compare(schedule.party, f_id(F_PARTY)) && nexus_uint128_compare(schedule.account, f_id(F_BANK)));
+  F_CHECK(nexus_uint128_compare(schedule.virtual_account, f_id(F_FUN)) && nexus_uint128_compare(schedule.category, f_id(F_CATEGORY)));
+  F_CHECK(schedule.amount == 1050 && schedule.estimated && !schedule.income);
+  F_CHECK(schedule.rhythm.unit == FRU_MONTHS && schedule.rhythm.every == 1u && schedule.rhythm.start == F_DECEMBER + 33);
+
+  /* A schedule that covers it already. */
+  kept = schedule;
+  F_CHECK(!f_spotted(history, &kept, 1u, &schedule));
+  nexus_data_arena_release(&arena);
+
+  /* No regular interval, and amounts that are not alike, make none. */
+  nexus_data_arena_initialize(&arena);
+  history = f_history(&arena);
+  f_bought(history, 1u, F_OCTOBER, F_PARTY, 1000);
+  f_bought(history, 2u, F_DECEMBER, F_PARTY, 1000);
+  f_bought(history, 3u, F_DECEMBER + 9, F_PARTY, 1000);
+  f_bought(history, 4u, F_OCTOBER + 2, 39u, 1000);
+  f_bought(history, 5u, F_NOVEMBER + 2, 39u, 3000);
+  f_bought(history, 6u, F_DECEMBER + 2, 39u, 1000);
+  F_CHECK(!f_spotted(history, NULL, 0u, &schedule));
+  nexus_data_arena_release(&arena);
+
+  /* Every week, and stopped long ago: nothing. */
+  nexus_data_arena_initialize(&arena);
+  history = f_history(&arena);
+  f_bought(history, 1u, F_SEPTEMBER, F_PARTY, 500);
+  f_bought(history, 2u, F_SEPTEMBER + 7, F_PARTY, 500);
+  f_bought(history, 3u, F_SEPTEMBER + 14, F_PARTY, 500);
+  F_CHECK(!f_spotted(history, NULL, 0u, &schedule));
+  f_bought(history, 4u, F_DECEMBER + 3, F_PARTY, 500);
+  f_bought(history, 5u, F_DECEMBER + 10, F_PARTY, 500);
+  f_bought(history, 6u, F_DECEMBER + 17, F_PARTY, 500);
+  F_CHECK(f_spotted(history, NULL, 0u, &schedule));
+  F_CHECK(schedule.rhythm.unit == FRU_WEEKS && schedule.rhythm.every == 1u && !schedule.estimated);
+  F_CHECK(schedule.rhythm.start == F_DECEMBER + 24);
+  nexus_data_arena_release(&arena);
+}
+
+static FaustusExpected f_settled(FaustusDay due, FaustusAmount expected, FaustusAmount paid) {
+  FaustusExpected entry;
+
+  nexus_memory_object_clear(entry);
+  entry.due     = due;
+  entry.day     = due;
+  entry.amount  = expected;
+  entry.settled = paid;
+  entry.closed  = TRUE;
+
+  return entry;
+}
+
+static void f_test_estimate(void) {
+  FaustusSchedule schedule;
+  FaustusExpected settled[4];
+  FaustusAmount   amount = 0;
+
+  nexus_memory_object_clear(schedule);
+  schedule.amount    = 5000;
+  schedule.estimated = TRUE;
+  settled[0]         = f_settled(F_DECEMBER, 5000, 5600);
+  settled[1]         = f_settled(F_OCTOBER, 5000, 5400);
+  settled[2]         = f_settled(F_SEPTEMBER, 5000, 4000);
+  settled[3]         = f_settled(F_NOVEMBER, 5000, 5500);
+
+  /* The last three, by day, are above it: their middle one. */
+  F_CHECK(faustus_suggestion_estimate(&schedule, settled, 4u, &amount) && amount == 5500);
+  F_CHECK(!faustus_suggestion_estimate(&schedule, settled, 2u, &amount));
+
+  /* One on the other side, a drift of less than 2 percent, and an exact amount: nothing. */
+  settled[0].settled = 4900;
+  F_CHECK(!faustus_suggestion_estimate(&schedule, settled, 4u, &amount));
+  settled[0].settled = 5050;
+  settled[3].settled = 5040;
+  settled[1].settled = 5030;
+  F_CHECK(!faustus_suggestion_estimate(&schedule, settled, 4u, &amount));
+  settled[0].settled = 5600;
+  settled[3].settled = 5500;
+  settled[1].settled = 5400;
+  schedule.estimated = FALSE;
+  F_CHECK(!faustus_suggestion_estimate(&schedule, settled, 4u, &amount));
+}
+
 int main(void) {
   f_test_overspent();
   f_test_idle();
   f_test_repeated();
+  f_test_shortfalls();
+  f_test_debts();
+  f_test_spotted();
+  f_test_estimate();
 
   return 0;
 }
