@@ -48,7 +48,14 @@ static boolean f_figures_is_own(const FaustusRules *rules, const FaustusBucket *
          f_period_is_longer(&bucket->own_period, &rules->periods[rules->period_count - 1u].rhythm) == is_longer;
 }
 
-/* The period's first day, or that of the current own period of a shorter one within it. */
+/* The first day of the rhythm's own period that holds the day; FALSE when none has begun by then. */
+static boolean f_figures_start(const FaustusRhythm *rhythm, FaustusDay day, FaustusDay *out_start) {
+  int64 number = 0;
+
+  return f_period_number(rhythm, day, &number) && number >= 0 && f_period_occurrence(rhythm, number, out_start);
+}
+
+/* The period's first day, or that of the latest own period that began within it. */
 static FaustusDay f_figures_since(const FaustusFigures *figures, NexusUUID virtual_account) {
   const FaustusPeriod period = figures->figures.period;
   const FaustusRules *rules  = figures->rules;
@@ -59,10 +66,9 @@ static FaustusDay f_figures_since(const FaustusFigures *figures, NexusUUID virtu
   for (index = 0u; index < rules->bucket_count; index++) {
     const FaustusBucket *bucket = &rules->buckets[index];
     FaustusDay           start  = 0;
-    int64                number = 0;
 
-    if (f_figures_is_own(rules, bucket, virtual_account, FALSE) && f_period_number(&bucket->own_period, until, &number) && number >= 0 &&
-        f_period_occurrence(&bucket->own_period, number, &start) && start > since) {
+    if ((f_figures_is_own(rules, bucket, virtual_account, FALSE) || f_figures_is_own(rules, bucket, virtual_account, TRUE)) &&
+        f_figures_start(&bucket->own_period, until, &start) && start > since) {
       since = start;
     }
   }
@@ -74,14 +80,10 @@ static FaustusDay f_figures_since(const FaustusFigures *figures, NexusUUID virtu
 static uint_large f_figures_account_get(FaustusFigures *figures, NexusUUID virtual_account) {
   FaustusFigureState state;
   FaustusFigure      made;
-  uint_large         index;
+  uint_large         index = f_list_find(figures->accounts, NEXUS_OFFSETOF(FaustusFigure, virtual_account), virtual_account);
 
-  for (index = 0u; index < nexus_data_list_length_get(figures->accounts); index++) {
-    const FaustusFigure *each = (const FaustusFigure *)nexus_data_list_at(figures->accounts, index);
-
-    if (nexus_uint128_compare(each->virtual_account, virtual_account)) {
-      return index;
-    }
+  if (index < nexus_data_list_length_get(figures->accounts)) {
+    return index;
   }
 
   nexus_memory_object_clear(made);
@@ -139,20 +141,21 @@ static boolean f_figures_is_move(const FaustusTransaction *transaction) {
 }
 
 FaustusFault faustus_figures_add(FaustusFigures *figures, const FaustusTransaction *transaction) {
-  const FaustusPeriod period      = figures->figures.period;
-  NexusUUID           unassigned  = faustus_ledger_unassigned_id();
-  uint32              flags       = transaction->flags;
-  FaustusDay          counted     = transaction->period != FAUSTUS_DAY_NONE ? transaction->period : transaction->day;
-  boolean             is_within   = counted >= period.first && counted <= period.last;
-  boolean             is_held     = transaction->day <= period.last || counted <= period.last;
-  boolean             is_division = (flags & FAUSTUS_TRANSACTION_DIVISION) != 0u;
-  boolean             is_return   = (flags & FAUSTUS_TRANSACTION_RETURN) != 0u;
-  boolean             is_income   = (flags & FAUSTUS_TRANSACTION_DIVIDE) != 0u && !is_division && !is_return;
-  boolean             is_refund   = !nexus_identity_uuid_is_nil(transaction->refunds);
-  boolean             is_spending = f_figures_is_spending(transaction);
-  boolean             is_move     = !is_division && !is_return;
-  uint64              amounts     = figures->amounts;
-  uint32              index;
+  const FaustusPeriod period     = figures->figures.period;
+  NexusUUID           unassigned = faustus_ledger_unassigned_id();
+  uint32              flags      = transaction->flags;
+  FaustusDay          counted    = faustus_transaction_counted_day(transaction);
+
+  boolean is_within   = counted >= period.first && counted <= period.last;
+  boolean is_held     = transaction->day <= period.last || counted <= period.last;
+  boolean is_division = (flags & FAUSTUS_TRANSACTION_DIVISION) != 0u;
+  boolean is_return   = (flags & FAUSTUS_TRANSACTION_RETURN) != 0u;
+  boolean is_income   = faustus_transaction_is_divided_income(transaction);
+  boolean is_refund   = !nexus_identity_uuid_is_nil(transaction->refunds);
+  boolean is_spending = f_figures_is_spending(transaction);
+  boolean is_move     = !is_division && !is_return;
+  uint64  amounts     = figures->amounts;
+  uint32  index;
 
   if ((flags & FAUSTUS_TRANSACTION_VOID) != 0u) {
     return FF_NONE;
@@ -275,12 +278,13 @@ static void f_figures_unspent_set(const FaustusFigures *figures, FaustusFigure *
                               nexus_uint128_compare(rules->leftovers[index].virtual_account, account->virtual_account));
   }
 
-  /* An own period longer than the budget's ends only where its next one starts. */
-  for (index = 0u; index < rules->bucket_count; index++) {
+  /* An own period longer than the budget's ends only where its next one starts: held until that day is reached. */
+  for (index = 0u; is_current && index < rules->bucket_count; index++) {
     const FaustusBucket *bucket = &rules->buckets[index];
+    FaustusDay           start  = 0;
 
-    is_midcycle =
-        is_midcycle || (f_figures_is_own(rules, bucket, account->virtual_account, TRUE) && faustus_period_starts(&bucket->own_period, period) == 0u);
+    is_midcycle = is_midcycle || (f_figures_is_own(rules, bucket, account->virtual_account, TRUE) &&
+                                  (!f_figures_start(&bucket->own_period, figures->today, &start) || start < period.first));
   }
 
   if (!is_current || is_midcycle) {

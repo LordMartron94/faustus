@@ -47,7 +47,7 @@ FaustusFault faustus_wealth_holding_value(const FaustusBalances *balances, Nexus
     FaustusFault fault;
 
     is_exact = nexus_int128_multiply(nexus_int128_from_int64(held.quantity), nexus_int128_from_int64(latest->value), &scaled);
-    NEXUS_PROGRAM_INVARIANT_ALWAYS(is_exact, "faustus: a product of 64 bits left 128");
+    NEXUS_PROGRAM_INVARIANT(is_exact, "faustus: a product of 64 bits left 128");
     fault = f_money_quotient_round(scaled, nexus_int128_from_int64(FAUSTUS_WEALTH_UNIT), &held.value);
 
     if (fault != FF_NONE) {
@@ -89,12 +89,12 @@ FaustusAmount faustus_wealth_emergency(FaustusAmount value, uint32 share) {
   int64       result    = 0;
   boolean     is_exact;
 
-  NEXUS_PROGRAM_PRECONDITION_ALWAYS(share <= FAUSTUS_SHARE_WHOLE, "faustus: a share of more than the whole");
+  NEXUS_PROGRAM_PRECONDITION(share <= FAUSTUS_SHARE_WHOLE, "faustus: a share of more than the whole");
 
   is_exact = nexus_int128_multiply(nexus_int128_from_int64(value), nexus_int128_from_uint64(share), &scaled) &&
              nexus_int128_divide_modulo(scaled, nexus_int128_from_uint64(FAUSTUS_SHARE_WHOLE), &counted, &remainder) &&
              nexus_int128_to_int64(counted, &result);
-  NEXUS_PROGRAM_INVARIANT_ALWAYS(is_exact, "faustus: a part of an amount left it");
+  NEXUS_PROGRAM_INVARIANT(is_exact, "faustus: a part of an amount left it");
 
   return result;
 }

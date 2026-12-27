@@ -172,7 +172,7 @@ FaustusFault faustus_history_add(FaustusHistory *history, const FaustusTransacti
   } else if (arrived && faustus_ledger_transaction_kind(history->chart, transaction) == FTK_INCOME) {
     list         = history->income;
     entry.amount = (FaustusAmount)((uint64)0u - spent);
-    entry.day    = transaction->period != FAUSTUS_DAY_NONE ? transaction->period : transaction->day;
+    entry.day    = faustus_transaction_counted_day(transaction);
   }
 
   if (list == NULL || entry.amount <= 0) {
@@ -190,18 +190,15 @@ FaustusFault faustus_history_add(FaustusHistory *history, const FaustusTransacti
 
 /* The first day of the period 12 months before the running one, or of the first income's when that is later. */
 static FaustusFault f_history_window(const FaustusHistory *history, FaustusPeriod current, FaustusDay first_income, FaustusDay *out_first) {
-  NexusDateTime date;
-  NexusDateTime before;
   FaustusPeriod first;
-  FaustusDay    earliest;
+  FaustusDay    earliest = 0;
   FaustusFault  fault;
 
-  if (!nexus_time_date_from_days(current.first, &date) || !nexus_time_date_add_months(date, -FAUSTUS_HISTORY_MONTHS, &before)) {
+  if (!f_period_months_on(current.first, -FAUSTUS_HISTORY_MONTHS, &earliest)) {
     return FF_OVERFLOW;
   }
 
-  earliest = nexus_time_date_to_days(before);
-  fault    = faustus_period_containing(history->rules, history->rule_count, first_income > earliest ? first_income : earliest, &first);
+  fault = faustus_period_containing(history->rules, history->rule_count, first_income > earliest ? first_income : earliest, &first);
 
   if (fault == FF_NONE) {
     *out_first = first.first;
@@ -288,12 +285,9 @@ FaustusAmount faustus_history_worst_unexpected(const FaustusHistory *history) {
     const FaustusHistoryEntry *from = (const FaustusHistoryEntry *)nexus_data_list_at(history->unexpected, start);
     FaustusDay                 end  = INT64_MAX_VAL;
     FaustusAmount              sum  = 0;
-    NexusDateTime              date;
-    NexusDateTime              after;
 
-    if (nexus_time_date_from_days(from->day, &date) && nexus_time_date_add_months(date, FAUSTUS_HISTORY_MONTHS, &after)) {
-      end = nexus_time_date_to_days(after);
-    }
+    /* Past the calendar's last day the window stays open. */
+    (void)f_period_months_on(from->day, FAUSTUS_HISTORY_MONTHS, &end);
 
     for (index = 0u; index < count; index++) {
       const FaustusHistoryEntry *entry  = (const FaustusHistoryEntry *)nexus_data_list_at(history->unexpected, index);

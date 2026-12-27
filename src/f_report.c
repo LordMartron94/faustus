@@ -63,14 +63,11 @@ FaustusFault faustus_report_periods(const FaustusPeriodRule *rules, uint32 rule_
 
 /* The day months later, or earlier; the day itself outside the dates Nexus has. */
 static FaustusDay f_report_months_add(FaustusDay day, int64 months) {
-  NexusDateTime date;
-  NexusDateTime moved;
+  FaustusDay moved = day;
 
-  if (!nexus_time_date_from_days(day, &date) || !nexus_time_date_add_months(date, months, &moved)) {
-    return day;
-  }
+  (void)f_period_months_on(day, months, &moved);
 
-  return nexus_time_date_to_days(moved);
+  return moved;
 }
 
 FaustusFault faustus_report_year(const FaustusPeriodRule *rules, uint32 rule_count, FaustusDay day, FaustusPeriod *out_stretch) {
@@ -290,14 +287,6 @@ FaustusFault faustus_report_add(FaustusReport *report, const FaustusTransaction 
   return FF_NONE;
 }
 
-static int32 f_report_id_compare(NexusUUID first, NexusUUID second) {
-  if (nexus_uint128_compare(first, second)) {
-    return 0;
-  }
-
-  return f_id_precedes(first, second) ? -1 : 1;
-}
-
 /* The order totals are walked in; 0 for two that are one. */
 static int32 f_report_total_compare(const void *first, const void *second, void *user_data) {
   const FaustusTotal *one   = (const FaustusTotal *)first;
@@ -314,11 +303,11 @@ static int32 f_report_total_compare(const void *first, const void *second, void 
     return one->kind < other->kind ? -1 : 1;
   }
 
-  order = f_report_id_compare(one->category, other->category);
-  order = order != 0 ? order : f_report_id_compare(one->virtual_account, other->virtual_account);
-  order = order != 0 ? order : f_report_id_compare(one->account, other->account);
+  order = f_virtual_compare(&one->category, &other->category, NULL);
+  order = order != 0 ? order : f_virtual_compare(&one->virtual_account, &other->virtual_account, NULL);
+  order = order != 0 ? order : f_virtual_compare(&one->account, &other->account, NULL);
 
-  return order != 0 ? order : f_report_id_compare(one->party, other->party);
+  return order != 0 ? order : f_virtual_compare(&one->party, &other->party, NULL);
 }
 
 /* The totals sorted, those of one period, kind and place added up. */

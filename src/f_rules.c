@@ -6,6 +6,8 @@ period, from the current ones and the changes.
 
 #include <faustus.h>
 
+#include "./f_internal.h"
+
 /* The rules being laid over, each kind in a list of its own. */
 typedef struct FaustusRulesLists {
   NexusDataList *layers;
@@ -42,25 +44,9 @@ FaustusFault faustus_rules_from(const FaustusPeriodRule *rules, uint32 rule_coun
   return FF_NONE;
 }
 
-/* Where the element whose ID is at `offset` stands; the list's length when it is not there. */
-static uint_large f_rules_find(const NexusDataList *list, uint_large offset, NexusUUID id) {
-  uint_large length = nexus_data_list_length_get(list);
-  uint_large index;
-
-  for (index = 0u; index < length; index++) {
-    const byte *each = (const byte *)nexus_data_list_at_const(list, index);
-
-    if (nexus_uint128_compare(*(const NexusUUID *)(const void *)(each + offset), id)) {
-      break;
-    }
-  }
-
-  return index;
-}
-
 /* Puts the element in the place of the one with its ID, or takes that one out for NULL. */
 static void f_rules_put(NexusDataList *list, uint_large offset, NexusUUID id, const void *element) {
-  uint_large at = f_rules_find(list, offset, id);
+  uint_large at = f_list_find(list, offset, id);
 
   if (at == nexus_data_list_length_get(list)) {
     if (element != NULL) {

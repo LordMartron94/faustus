@@ -292,8 +292,8 @@ FaustusFault faustus_debt_project(const FaustusDebtTerms *terms, uint32 term_cou
   FaustusDebtState state;
   FaustusDay       day;
 
-  NEXUS_PROGRAM_PRECONDITION_ALWAYS(terms != NULL && term_count > 0u, "faustus: a debt without terms");
-  NEXUS_PROGRAM_PRECONDITION_ALWAYS(owed > 0, "faustus: nothing is owed");
+  NEXUS_PROGRAM_PRECONDITION(terms != NULL && term_count > 0u, "faustus: a debt without terms");
+  NEXUS_PROGRAM_PRECONDITION(owed > 0, "faustus: nothing is owed");
 
   f_debt_state_start(&state, terms, term_count, terms[0].debt, owed, today);
 
@@ -351,8 +351,8 @@ FaustusFault faustus_debt_payment_by(const FaustusDebtTerms *terms, uint32 term_
                                      FaustusAmount *out_payment) {
   FaustusDebtState state;
 
-  NEXUS_PROGRAM_PRECONDITION_ALWAYS(terms != NULL && term_count > 0u, "faustus: a debt without terms");
-  NEXUS_PROGRAM_PRECONDITION_ALWAYS(owed > 0, "faustus: nothing is owed");
+  NEXUS_PROGRAM_PRECONDITION(terms != NULL && term_count > 0u, "faustus: a debt without terms");
+  NEXUS_PROGRAM_PRECONDITION(owed > 0, "faustus: nothing is owed");
 
   f_debt_state_start(&state, terms, term_count, terms[0].debt, owed, today);
 
@@ -407,7 +407,7 @@ FaustusFault faustus_debt_order(const FaustusDebtOwed *debts, uint32 debt_count,
   uint32            open = 0u;
   uint32            index;
 
-  NEXUS_PROGRAM_PRECONDITION_ALWAYS(order < FDO_COUNT, "faustus: not an order of debts");
+  NEXUS_PROGRAM_PRECONDITION(order < FDO_COUNT, "faustus: not an order of debts");
 
   nexus_data_arena_initialize(&arena);
   states = (FaustusDebtState *)nexus_data_arena_allocate(&arena, ((uint_large)debt_count + 1u) * NEXUS_SIZEOF(*states));
@@ -513,7 +513,7 @@ FaustusFault faustus_debt_lines(const FaustusDebtEvent *event, const FaustusChar
   NexusUUID             holder;
   uint32                index;
 
-  NEXUS_PROGRAM_PRECONDITION_ALWAYS(event->kind < FDV_COUNT, "faustus: not a debt event");
+  NEXUS_PROGRAM_PRECONDITION(event->kind < FDV_COUNT, "faustus: not a debt event");
 
   if (event->amount == 0 || (event->kind != FDV_CHARGE && event->amount < 0) || event->interest < 0) {
     return FF_AMOUNT_ZERO;

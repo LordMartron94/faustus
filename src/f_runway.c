@@ -10,9 +10,6 @@ until the money no longer covers it.
 
 /* The days looked at: the years, and their leap days. */
 #define FAUSTUS_RUNWAY_DAYS (((uint32)FAUSTUS_RUNWAY_YEARS * 365u) + ((uint32)FAUSTUS_RUNWAY_YEARS / 4u))
-/* Schedules are asked for this many days at a time, so that their occurrences fit a buffer. */
-#define FAUSTUS_RUNWAY_STRETCH  31
-#define FAUSTUS_RUNWAY_EXPECTED 96u
 /* How far back an occurrence may still be open. */
 #define FAUSTUS_RUNWAY_OPEN_BACK 400
 /* A weekend shift moves a payment at most this far from the day that names it. */
@@ -61,56 +58,47 @@ static const FaustusRunwayChoice *f_runway_choice_find(const FaustusScenario *sc
 }
 
 /* A schedule's payments on their days; what is still open from before the start on the first. */
-static FaustusFault f_runway_commitment_add(const FaustusScenario *scenario, const FaustusCommitment *commitment, FaustusAmount *flows) {
+static FaustusFault f_runway_commitment_add(NexusDataArena *arena, const FaustusScenario *scenario, const FaustusCommitment *commitment,
+                                            FaustusAmount *flows) {
   const FaustusSchedule     *schedule = commitment->schedule;
   const FaustusRunwayChoice *choice   = f_runway_choice_find(scenario, schedule->id);
   FaustusDay                 end      = scenario->start + (FaustusDay)FAUSTUS_RUNWAY_DAYS;
   FaustusDay                 from     = scenario->start - FAUSTUS_RUNWAY_OPEN_BACK;
-  FaustusExpected            expected[FAUSTUS_RUNWAY_EXPECTED];
-  FaustusFault               fault = FF_NONE;
+  FaustusExpected           *expected = NULL;
+  uint32                     count    = 0u;
+  uint32                     index;
+  FaustusFault               fault;
 
   if (schedule->repays || (!schedule->income && !nexus_identity_uuid_is_nil(schedule->to_account))) {
     return FF_NONE;
   }
 
-  from = commitment->since > from ? commitment->since : from;
+  /* What was expected before the schedule's days changed is still open. */
+  from  = commitment->since > from ? commitment->since : from;
+  fault = f_schedule_expected_list(arena, commitment, from, end + FAUSTUS_RUNWAY_SHIFT - 1, TRUE, &expected, &count);
 
-  for (;;) {
-    FaustusDay through = from + FAUSTUS_RUNWAY_STRETCH - 1;
-    uint32     count   = 0u;
-    uint32     index;
+  for (index = 0u; fault == FF_NONE && index < count; index++) {
+    FaustusExpected occurrence = expected[index];
+    FaustusAmount   amount;
+    FaustusDay      day;
 
-    if (fault != FF_NONE || from >= end + FAUSTUS_RUNWAY_SHIFT) {
-      break;
+    if (choice != NULL) {
+      occurrence.amount = choice->amount;
     }
 
-    fault = faustus_schedule_expected(commitment, from, through, expected, FAUSTUS_RUNWAY_EXPECTED, &count);
+    amount = faustus_schedule_lacking(&occurrence);
+    day    = occurrence.day < scenario->start ? scenario->start : occurrence.day;
 
-    for (index = 0u; fault == FF_NONE && index < count; index++) {
-      FaustusExpected occurrence = expected[index];
-      FaustusAmount   amount;
-      FaustusDay      day;
-
-      if (choice != NULL) {
-        occurrence.amount = choice->amount;
-      }
-
-      amount = faustus_schedule_lacking(&occurrence);
-      day    = occurrence.day < scenario->start ? scenario->start : occurrence.day;
-
-      /* An income that is late is not counted on. */
-      if (amount == 0 || day >= end || (schedule->income && occurrence.day < scenario->start)) {
-        continue;
-      }
-
-      fault = f_runway_convert(scenario, schedule->currency, amount, &amount);
-
-      if (fault == FF_NONE) {
-        fault = f_runway_add(&flows[day - scenario->start], schedule->income ? amount : -amount);
-      }
+    /* An income that is late is not counted on. */
+    if (amount == 0 || day >= end || (schedule->income && occurrence.day < scenario->start)) {
+      continue;
     }
 
-    from = through + 1;
+    fault = f_runway_convert(scenario, schedule->currency, amount, &amount);
+
+    if (fault == FF_NONE) {
+      fault = f_runway_add(&flows[day - scenario->start], schedule->income ? amount : -amount);
+    }
   }
 
   return fault;
@@ -146,7 +134,7 @@ static FaustusFault f_runway_debt_add(const FaustusScenario *scenario, const Fau
 
 /* What of a period's amount falls on its first `days` of `length`, rounded down, so that the whole period comes to the amount. */
 static FaustusAmount f_runway_spread(FaustusAmount amount, int64 days, int64 length) {
-  NEXUS_PROGRAM_PRECONDITION_ALWAYS(length > 0, "faustus: a period without days");
+  NEXUS_PROGRAM_PRECONDITION(length > 0, "faustus: a period without days");
 
   return (amount / length * days) + ((amount % length * days) / length);
 }
@@ -170,7 +158,7 @@ FaustusFault faustus_runway_project(NexusDataArena *arena, const FaustusScenario
   uint32 offset;
   uint32 index;
 
-  NEXUS_PROGRAM_PRECONDITION_ALWAYS(scenario->rules != NULL && scenario->rule_count > 0u, "faustus: a runway without budget periods");
+  NEXUS_PROGRAM_PRECONDITION(scenario->rules != NULL && scenario->rule_count > 0u, "faustus: a runway without budget periods");
   nexus_memory_bytes_clear(flows, (uint_large)FAUSTUS_RUNWAY_DAYS * NEXUS_SIZEOF(*flows));
 
   if (scenario->target_months > 0u) {
@@ -188,7 +176,7 @@ FaustusFault faustus_runway_project(NexusDataArena *arena, const FaustusScenario
   }
 
   for (index = 0u; fault == FF_NONE && index < scenario->commitment_count; index++) {
-    fault = f_runway_commitment_add(scenario, &scenario->commitments[index], flows);
+    fault = f_runway_commitment_add(arena, scenario, &scenario->commitments[index], flows);
   }
 
   for (index = 0u; fault == FF_NONE && index < scenario->debt_count; index++) {
@@ -346,7 +334,7 @@ FaustusFault faustus_runway_budgeted(const FaustusRules *rules, FaustusSpending 
 
   *out_count = 0u;
 
-  NEXUS_PROGRAM_PRECONDITION_ALWAYS(rules->period_count > 0u, "faustus: rules without budget periods");
+  NEXUS_PROGRAM_PRECONDITION(rules->period_count > 0u, "faustus: rules without budget periods");
   budget = &rules->periods[rules->period_count - 1u].rhythm;
 
   for (index = 0u; index < rules->bucket_count; index++) {

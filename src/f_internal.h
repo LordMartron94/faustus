@@ -29,6 +29,76 @@ static NEXUS_MAYBE_UNUSED int64 f_period_units_a_year(FaustusRhythmUnit unit) {
   return units[unit];
 }
 
+/* Summary: how many days a unit of a rhythm lasts at most. */
+static NEXUS_MAYBE_UNUSED int64 f_period_unit_days(FaustusRhythmUnit unit) {
+  static const int64 days[] = {1, 7, 31, 366, 31};
+
+  NEXUS_PROGRAM_PRECONDITION(unit < FRU_COUNT, "faustus: not a unit of a rhythm");
+
+  return days[unit];
+}
+
+/* Summary: the same day of the month `months` on, as a day; FALSE outside the calendar. */
+static NEXUS_MAYBE_UNUSED boolean f_period_months_on(FaustusDay day, int64 months, FaustusDay *out_day) {
+  NexusDateTime date;
+  NexusDateTime moved;
+
+  if (!nexus_time_date_from_days(day, &date) || !nexus_time_date_add_months(date, months, &moved)) {
+    return FALSE;
+  }
+
+  *out_day = nexus_time_date_to_days(moved);
+
+  return TRUE;
+}
+
+/*
+Summary: orders elements that begin with a virtual account's ID by it, for nexus_data_array_sort.
+*/
+static NEXUS_MAYBE_UNUSED int32 f_virtual_compare(const void *left, const void *right, void *user_data) {
+  const NexusUUID first  = *(const NexusUUID *)left;
+  const NexusUUID second = *(const NexusUUID *)right;
+
+  (void)user_data;
+
+  if (nexus_uint128_compare(first, second)) {
+    return 0;
+  }
+
+  return f_id_precedes(first, second) ? -1 : 1;
+}
+
+/* Summary: where the element whose ID is at `offset` stands; the list's length when it is not there. */
+static NEXUS_MAYBE_UNUSED uint_large f_list_find(const NexusDataList *list, uint_large offset, NexusUUID id) {
+  uint_large length = nexus_data_list_length_get(list);
+  uint_large index;
+
+  for (index = 0u; index < length; index++) {
+    const byte *each = (const byte *)nexus_data_list_at_const(list, index);
+
+    if (nexus_uint128_compare(*(const NexusUUID *)(const void *)(each + offset), id)) {
+      break;
+    }
+  }
+
+  return index;
+}
+
+/*
+Summary: a schedule whose payments come out of a virtual account's money: no money in, not Unassigned's, and no
+transfer unless it repays a debt.
+*/
+static NEXUS_MAYBE_UNUSED boolean f_schedule_spends(const FaustusSchedule *schedule) {
+  return !schedule->income && (nexus_identity_uuid_is_nil(schedule->to_account) || schedule->repays) &&
+         !nexus_identity_uuid_is_nil(schedule->virtual_account) && !nexus_uint128_compare(schedule->virtual_account, faustus_ledger_unassigned_id());
+}
+
+/* Summary: the chart's account or virtual account with an ID; NULL when there is none. */
+extern const FaustusAccount        *f_ledger_account_find(const FaustusChart *chart, NexusUUID id);
+extern const FaustusVirtualAccount *f_ledger_virtual_find(const FaustusChart *chart, NexusUUID id);
+/* Summary: TRUE when the account holds the currency; one that names none holds any. */
+extern boolean f_ledger_account_holds(const FaustusAccount *account, FaustusCurrency currency);
+
 /* Summary: TRUE when the rhythm's cycle is longer than the other's, by year average. */
 static NEXUS_MAYBE_UNUSED boolean f_period_is_longer(const FaustusRhythm *rhythm, const FaustusRhythm *other) {
   return (int64)rhythm->every * f_period_units_a_year(other->unit) > (int64)other->every * f_period_units_a_year(rhythm->unit);
@@ -98,3 +168,10 @@ Returns: FF_NONE, or FF_OVERFLOW when the debt outgrows the numbers.
 */
 extern FaustusFault f_debt_required_payments(const FaustusDebtTerms *terms, uint32 term_count, FaustusAmount owed, FaustusDay today,
                                              FaustusDay paused_until, FaustusAmount *out_payments, uint32 day_count);
+
+/*
+Summary: faustus_schedule_expected into a list of the arena's. with_overdue adds the kept occurrences due before
+commitment->since, which the schedule expected before its days changed.
+*/
+extern FaustusFault f_schedule_expected_list(NexusDataArena *arena, const FaustusCommitment *commitment, FaustusDay from, FaustusDay through,
+                                             boolean with_overdue, FaustusExpected **out_expected, uint32 *out_count);

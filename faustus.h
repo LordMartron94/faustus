@@ -417,6 +417,20 @@ typedef struct FaustusTransaction {
   FaustusDay period;
 } FaustusTransaction;
 
+/* Summary: the day a transaction counts on in the budget: that of the period it was put in, or else its own. */
+static NEXUS_MAYBE_UNUSED FaustusDay faustus_transaction_counted_day(const FaustusTransaction *transaction) {
+  return transaction->period != FAUSTUS_DAY_NONE ? transaction->period : transaction->day;
+}
+
+/*
+Summary: TRUE when what the transaction brings to Unassigned is income for the
+  waterfall: it is to be divided, and is no move the waterfall itself made.
+*/
+static NEXUS_MAYBE_UNUSED boolean faustus_transaction_is_divided_income(const FaustusTransaction *transaction) {
+  return (transaction->flags & FAUSTUS_TRANSACTION_DIVIDE) != 0u &&
+         (transaction->flags & (FAUSTUS_TRANSACTION_DIVISION | FAUSTUS_TRANSACTION_RETURN)) == 0u;
+}
+
 /*
 Summary: faustus_ledger_line_money makes a line on a money account.
 Params: virtual_account  nil for an account that is not counted
@@ -910,7 +924,7 @@ Returns: how many it newly marked; 0: nothing to write.
 extern uint32 faustus_ledger_moved_mark(const FaustusTransaction *transaction, NexusUUID account, FaustusDay day, FaustusLine *out_lines);
 
 /* ---------------------------------------------------------------------------- */
-/* PERIODS (outline)                                                             */
+/* PERIODS                                                                       */
 /* ---------------------------------------------------------------------------- */
 
 typedef enum FaustusRhythmUnit {
@@ -957,8 +971,10 @@ Description:
   `from` or later, however long or short that leaves it. A further change before
   then replaces the earlier one. The first rule's `from` is not read.
 Params: rules  ordered by from, at least one
-Returns: FF_NONE; FF_RHYTHM_INVALID for a rule that is not every one or more
-  weeks or months; FF_OVERFLOW for a day or period outside the years 0000 to 9999.
+Returns: FF_NONE, or a fault (Errors).
+Errors: no rule is a programmer error (asserts). Returns FF_RHYTHM_INVALID for a
+  rule that is not every one or more weeks or months; FF_OVERFLOW for a day or
+  period outside the years 0000 to 9999.
 */
 extern FaustusFault faustus_period_containing(const FaustusPeriodRule *rules, uint32 rule_count, FaustusDay day, FaustusPeriod *out_period);
 
@@ -978,8 +994,9 @@ Description: the day is within; the same day 12 months later is not. To count th
 Params:
   rules       as faustus_period_containing takes them
   out_count   out; how many start within the 12 months
-Returns: FF_NONE, FF_RHYTHM_INVALID, FF_OVERFLOW, or FF_CAPACITY, with
-  out_periods then holding the first `capacity` of them and out_count all.
+Returns: FF_NONE, or a fault (Errors).
+Errors: returns FF_RHYTHM_INVALID, FF_OVERFLOW, or FF_CAPACITY, with out_periods
+  then holding the first `capacity` of them and out_count all.
 */
 extern FaustusFault faustus_period_year(const FaustusPeriodRule *rules, uint32 rule_count, FaustusDay from, FaustusPeriod *out_periods,
                                         uint32 capacity, uint32 *out_count);
@@ -996,7 +1013,8 @@ typedef enum FaustusView {
 /*
 Summary: how many budget periods there are from `period` through the one holding
   a day; 1 for a day before its end.
-Returns: FF_NONE, what faustus_period_containing says, or FF_OVERFLOW past 1200
+Returns: FF_NONE, or a fault (Errors).
+Errors: returns what faustus_period_containing says, or FF_OVERFLOW past 1200
   periods.
 */
 extern FaustusFault faustus_period_until(const FaustusPeriodRule *rules, uint32 rule_count, FaustusPeriod period, FaustusDay day, uint32 *out_count);
@@ -1006,12 +1024,14 @@ Summary: an amount per `from` shown per week, month and so on, by year average.
 Description: a year is 12 months, 4 quarters, 52 weeks and 364 days, so that a
   week is 12/52 of a month. Rounded half away from zero. Only what is shown
   changes: no rule works with the result.
-Returns: FF_NONE, FF_RHYTHM_INVALID or FF_OVERFLOW.
+Returns: FF_NONE, or a fault (Errors).
+Errors: a view that is none is a programmer error (asserts). Returns
+  FF_RHYTHM_INVALID or FF_OVERFLOW.
 */
 extern FaustusFault faustus_period_view_amount(FaustusAmount amount, const FaustusRhythm *from, FaustusView view, FaustusAmount *out_amount);
 
 /* ---------------------------------------------------------------------------- */
-/* WATERFALL (outline)                                                           */
+/* WATERFALL                                                                     */
 /* ---------------------------------------------------------------------------- */
 
 typedef struct FaustusLayer {
@@ -1105,7 +1125,8 @@ Summary: faustus_waterfall_rules_check says what does not fit: an unknown layer
   on a bucket that is not fixed, leftovers moved to nowhere or to an account that
   does not keep its own.
 Params: out_index  out, may be NULL; the bucket at fault
-Returns: FF_NONE, FF_RULE_REFERENCE, FF_RULE_AMOUNT, FF_PERCENTAGE_OVER,
+Returns: FF_NONE, or a fault (Errors).
+Errors: returns FF_RULE_REFERENCE, FF_RULE_AMOUNT, FF_PERCENTAGE_OVER,
   FF_SAME_PLACE, FF_VIRTUAL_ACCOUNT_UNKNOWN, FF_ACCOUNT_CLOSED,
   FF_TARGET_MISSING, FF_RHYTHM_INVALID or FF_LEFTOVER_CHAIN.
 */
@@ -1120,10 +1141,11 @@ Fields:
   spent            what left it this period for spending or investing, refunds
     taken off
   since            the day its leftovers were last due: the period's first day,
-    or the first day of the current one of its shorter own periods
+    or that of the latest of its own periods that began within it
   unspent          what its leftover rule is to take out: what it held when
     `since` began, less what is reserved for the own periods still to start; 0
-    when it keeps its own or the period is not the current one
+    when it keeps its own, the period is not the current one, or an own period
+    longer than the budget's has not ended in it yet
   carried          what the leftover moves recorded since then have moved to it,
     below zero when out of it
   moved            what the owner's own moves of this period moved to it, which
@@ -1186,13 +1208,20 @@ Params:
 */
 extern FaustusFigures *faustus_figures_create(NexusDataArena *arena, const FaustusRules *rules, FaustusPeriod period, FaustusDay today);
 
-/* Returns: FF_NONE, or FF_OVERFLOW with the figures unchanged. */
+/*
+Summary: faustus_figures_add counts a transaction in the figures.
+Returns: FF_NONE, or a fault (Errors).
+Errors: returns FF_OVERFLOW, with the figures unchanged.
+*/
 extern FaustusFault faustus_figures_add(FaustusFigures *figures, const FaustusTransaction *transaction);
 
 /* Summary: an upcoming bill the period must cover. */
 extern void faustus_figures_bill_add(FaustusFigures *figures, const FaustusBill *bill);
 
-/* Returns: the figures so far; the accumulator's, until the next add. */
+/*
+Summary: faustus_figures_get gives the figures so far.
+Returns: the figures; the accumulator's, until the next add.
+*/
 extern const FaustusPeriodFigures *faustus_figures_get(const FaustusFigures *figures);
 
 /* Summary: what is so of a bucket's share. */
@@ -1245,7 +1274,8 @@ Description:
 Params: out_shares  out; rules->bucket_count of them, in the order of the
   buckets. asked is what the rule asks, at least the minimum; of a remainder, what
   it is given when that is more.
-Returns: FF_NONE, FF_OVERFLOW, or what rules_check would say without a chart.
+Returns: FF_NONE, or a fault (Errors).
+Errors: returns FF_OVERFLOW, or what rules_check would say without a chart.
 */
 extern FaustusFault faustus_waterfall_divide(const FaustusRules *rules, const FaustusPeriodFigures *figures, FaustusBucketShare *out_shares);
 
@@ -1263,7 +1293,8 @@ Description:
   One move for each virtual account whose shares add up to other than its
   divided: from Unassigned, or back to it, in the order of the virtual accounts'
   IDs.
-Returns: FF_NONE, FF_OVERFLOW, or FF_CAPACITY with out_moves then holding the
+Returns: FF_NONE, or a fault (Errors).
+Errors: returns FF_OVERFLOW, or FF_CAPACITY with out_moves then holding the
   first `capacity` of them and out_count all.
 */
 extern FaustusFault faustus_waterfall_difference(const FaustusPeriodFigures *figures, const FaustusBucketShare *shares, uint32 share_count,
@@ -1275,10 +1306,21 @@ Summary: the leftover moves still to make for what was unspent when the period,
   rule names, in the order of the IDs of the accounts they are taken from.
 Description: the caller records them with FAUSTUS_TRANSACTION_RETURN and
   `period` set to the `since` of the figure they are taken from.
-Returns: FF_NONE, FF_OVERFLOW, or FF_CAPACITY as faustus_waterfall_difference.
+Returns: FF_NONE, or a fault (Errors).
+Errors: returns FF_OVERFLOW, or FF_CAPACITY as faustus_waterfall_difference.
 */
 extern FaustusFault faustus_waterfall_leftovers(const FaustusRules *rules, const FaustusPeriodFigures *figures, FaustusMove *out_moves,
                                                 uint32 capacity, uint32 *out_count);
+
+/*
+Summary: faustus_waterfall_returned gives what returns to Unassigned to be
+  divided: what is recorded as returned, and the leftover moves still to record.
+Params: moves  those faustus_waterfall_leftovers gave of the figures
+Returns: FF_NONE, or a fault (Errors).
+Errors: returns FF_OVERFLOW.
+*/
+extern FaustusFault faustus_waterfall_returned(const FaustusPeriodFigures *figures, const FaustusMove *moves, uint32 move_count,
+                                               FaustusAmount *out_returned);
 
 /* ---------------------------------------------------------------------------- */
 /* CLOSING A PERIOD                                                              */
@@ -1295,8 +1337,9 @@ extern boolean faustus_closing_is_closed(const FaustusPeriod *closed, uint32 clo
 
 /*
 Summary: faustus_closing_check says whether a period may be closed today.
-Returns: FF_NONE; FF_PERIOD_RUNNING for a period that is not over; FF_PERIOD_CLOSED
-  for one that shares a day with a closed period.
+Returns: FF_NONE, or a fault (Errors).
+Errors: returns FF_PERIOD_RUNNING for a period that is not over;
+  FF_PERIOD_CLOSED for one that shares a day with a closed period.
 */
 extern FaustusFault faustus_closing_check(const FaustusPeriod *closed, uint32 closed_count, FaustusPeriod period, FaustusDay today);
 
@@ -1313,7 +1356,8 @@ Params:
   before  the transaction as it was stored, or the one `entry` corrects; NULL for
           a new one
   entry   in and out; only its period is written
-Returns: FF_NONE, or what faustus_period_containing says.
+Returns: FF_NONE, or a fault (Errors).
+Errors: returns what faustus_period_containing says.
 */
 extern FaustusFault faustus_closing_route(const FaustusPeriodRule *rules, uint32 rule_count, const FaustusPeriod *closed, uint32 closed_count,
                                           const FaustusTransaction *before, FaustusTransaction *entry, FaustusDay today);
@@ -1334,7 +1378,8 @@ Summary: faustus_closing_adjustments compares a closed period's figures as they
 Params:
   kept  the figures when it was closed
   now   the figures of the same period from every transaction as stored now
-Returns: FF_NONE, FF_OVERFLOW, or FF_CAPACITY with out_adjustments then holding
+Returns: FF_NONE, or a fault (Errors).
+Errors: returns FF_OVERFLOW, or FF_CAPACITY with out_adjustments then holding
   the first `capacity` of them and out_count all; in the order of the IDs, those
   that changed nothing left out.
 */
@@ -1391,7 +1436,8 @@ typedef struct FaustusRuleChange {
 /*
 Summary: faustus_rules_from gives the period a rule change made today applies from.
 Params: day  any day of the period asked for; FAUSTUS_DAY_NONE: the current one
-Returns: FF_NONE, FF_RULE_PAST for a period before the current one, or what
+Returns: FF_NONE, or a fault (Errors).
+Errors: returns FF_RULE_PAST for a period before the current one, or what
   faustus_period_containing says.
 */
 extern FaustusFault faustus_rules_from(const FaustusPeriodRule *rules, uint32 rule_count, FaustusDay day, FaustusDay today, FaustusDay *out_from);
@@ -1530,8 +1576,9 @@ typedef struct FaustusCommitment {
 
 /*
 Summary: faustus_schedule_check says whether a schedule can be followed.
-Returns: FF_NONE; FF_RHYTHM_INVALID for every 0, a start outside the years 0000
-  to 9999 or an end before it; FF_AMOUNT_ZERO for an amount of 0 or less;
+Returns: FF_NONE, or a fault (Errors).
+Errors: returns FF_RHYTHM_INVALID for every 0, a start outside the years 0000 to
+  9999 or an end before it; FF_AMOUNT_ZERO for an amount of 0 or less;
   FF_SAME_PLACE for a transfer to its own account or one that is income.
 */
 extern FaustusFault faustus_schedule_check(const FaustusSchedule *schedule);
@@ -1543,7 +1590,8 @@ Description:
   A day the rhythm names, not the shifted one, decides what is within, and what
   `end` allows. A kept occurrence within is listed even when the rhythm no longer
   names its due, since it happened.
-Returns: FF_NONE, what faustus_schedule_check says, FF_OVERFLOW for a from or
+Returns: FF_NONE, or a fault (Errors).
+Errors: returns what faustus_schedule_check says, FF_OVERFLOW for a from or
   through outside the calendar, or FF_CAPACITY with out_count saying how many
   there are.
 */
@@ -1559,9 +1607,10 @@ Summary: faustus_schedule_lines gives the lines of paying (or receiving) a
 Description:
   A counted account's line takes the schedule's virtual account, or Unassigned
   when it names none. The money has moved on that day.
-Returns: FF_NONE, or FF_ACCOUNT_UNKNOWN when the chart lacks an account. The
-  ledger's own checks still apply to the transaction made of them.
-Errors: an amount of zero or less is a programmer error (asserts).
+Returns: FF_NONE, or a fault (Errors).
+Errors: an amount of zero or less is a programmer error (asserts). Returns
+  FF_ACCOUNT_UNKNOWN when the chart lacks an account. The ledger's own checks
+  still apply to the transaction made of them.
 */
 extern FaustusFault faustus_schedule_lines(const FaustusSchedule *schedule, const FaustusChart *chart, FaustusAmount amount, FaustusDay day,
                                            FaustusLine out_lines[FAUSTUS_SCHEDULE_LINES]);
@@ -1578,10 +1627,11 @@ extern FaustusAmount faustus_schedule_paid(const FaustusSchedule *schedule, cons
 Summary: faustus_schedule_settle_check says whether `amount` of a transaction may
   settle an occurrence.
 Params: linked  how much of the transaction already settles other occurrences
-Returns: FF_NONE; FF_NOT_OPEN when nothing is still to pay; FF_SETTLE_UNFIT when
-  the transaction does not pay this schedule; FF_SETTLE_OVER when it does not
-  hold that amount beside what is linked.
-Errors: an amount of zero or less is a programmer error (asserts).
+Returns: FF_NONE, or a fault (Errors).
+Errors: an amount of zero or less, or a linked one below zero, is a programmer
+  error (asserts). Returns FF_NOT_OPEN when nothing is still to pay;
+  FF_SETTLE_UNFIT when the transaction does not pay this schedule;
+  FF_SETTLE_OVER when it does not hold that amount beside what is linked.
 */
 extern FaustusFault faustus_schedule_settle_check(const FaustusSchedule *schedule, const FaustusExpected *expected,
                                                   const FaustusTransaction *transaction, FaustusAmount linked, FaustusAmount amount);
@@ -1605,15 +1655,17 @@ Summary: faustus_schedule_bills lists what cover the bills must cover in a budge
   period.
 Description:
   A bill belongs to the period it was paid in, or else to the one it is due in,
-  an overdue one to the current period. It is asked for in full. For a schedule
-  that repeats less often than the budget period, and has no bill in this one,
+  an overdue one to the current period, one expected before `since` among them.
+  It is asked for in full. For a schedule that repeats less often than both the
+  budget period and a month, and has no bill in this one,
   the next open occurrence is spread over the periods from this one through the
   one holding its day. Income, transfers and schedules that name no virtual
   account are no bills.
 Params: payments  what settled occurrences, in any order
-Returns: FF_NONE, what faustus_schedule_expected or faustus_period_containing
-  says, or FF_CAPACITY with out_bills then holding the first `capacity` of them
-  and out_count all.
+Returns: FF_NONE, or a fault (Errors).
+Errors: no period rule is a programmer error (asserts). Returns what
+  faustus_schedule_expected or faustus_period_containing says, or FF_CAPACITY
+  with out_bills then holding the first `capacity` of them and out_count all.
 */
 extern FaustusFault faustus_schedule_bills(const FaustusCommitment *commitments, uint32 commitment_count, const FaustusPayment *payments,
                                            uint32 payment_count, const FaustusPeriodRule *rules, uint32 rule_count, FaustusPeriod period,
@@ -1650,7 +1702,8 @@ Params:
   income       what each coming period receives
   periods      how many coming periods follow period 0
   out_forecast out; by period, then in the order of the virtual accounts' IDs
-Returns: FF_NONE, what faustus_waterfall_divide or the schedules say, or
+Returns: FF_NONE, or a fault (Errors).
+Errors: returns what faustus_waterfall_divide or the schedules say, or
   FF_CAPACITY with out_count saying how many there are.
 */
 extern FaustusFault faustus_waterfall_forecast(const FaustusRules *rules, const FaustusRuleChange *changes, uint32 change_count,
@@ -1690,8 +1743,9 @@ Params:
   today         the first renewal with a last day on or after it is given
   out_renews    out; FAUSTUS_DAY_NONE when no date binds any more
   out_cancel_by out; as out_renews
-Returns: FF_NONE; FF_RHYTHM_INVALID for a period in month ends or an unknown
-  unit; FF_OVERFLOW outside the calendar.
+Returns: FF_NONE, or a fault (Errors).
+Errors: returns FF_RHYTHM_INVALID for a period in month ends or an unknown unit;
+  FF_OVERFLOW outside the calendar.
 */
 extern FaustusFault faustus_subscription_cancel_by(const FaustusSubscription *subscription, FaustusDay today, FaustusDay *out_renews,
                                                    FaustusDay *out_cancel_by);
@@ -1710,7 +1764,8 @@ Summary: faustus_subscription_cost gives the next payment of a commitment from a
   (faustus_period_view_amount).
 Description: money in, a transfer and a schedule with nothing more to pay cost
   nothing: next is FAUSTUS_DAY_NONE and every amount 0.
-Returns: FF_NONE, what faustus_schedule_check says, or FF_OVERFLOW.
+Returns: FF_NONE, or a fault (Errors).
+Errors: returns what faustus_schedule_check says, or FF_OVERFLOW.
 */
 extern FaustusFault faustus_subscription_cost(const FaustusCommitment *commitment, FaustusDay today, FaustusCost *out_cost);
 
@@ -1744,7 +1799,9 @@ Params:
   cancelled    its index
   last         the rhythm's day of its last payment, or FAUSTUS_DAY_NONE
   held         what its virtual account holds in its currency
-Returns: FF_NONE, what faustus_schedule_check says, or FF_OVERFLOW.
+Returns: FF_NONE, or a fault (Errors).
+Errors: a cancelled that is none of the commitments is a programmer error
+  (asserts). Returns what faustus_schedule_check says, or FF_OVERFLOW.
 */
 extern FaustusFault faustus_subscription_freed(const FaustusCommitment *commitments, uint32 commitment_count, uint32 cancelled, FaustusDay last,
                                                FaustusDay today, FaustusAmount held, FaustusAmount *out_amount);
@@ -1773,7 +1830,8 @@ typedef struct FaustusCardRule {
 
 /*
 Summary: faustus_card_check says whether a rule can be followed.
-Returns: FF_NONE, FF_RHYTHM_INVALID, FF_RULE_AMOUNT for a level below zero,
+Returns: FF_NONE, or a fault (Errors).
+Errors: returns FF_RHYTHM_INVALID, FF_RULE_AMOUNT for a level below zero,
   FF_SAME_PLACE, FF_ACCOUNT_UNKNOWN, FF_ACCOUNT_CLOSED, FF_NOT_COUNTED or
   FF_CURRENCY_NOT_HELD.
 */
@@ -1782,7 +1840,8 @@ extern FaustusFault faustus_card_check(const FaustusCardRule *rule, const Faustu
 /*
 Summary: faustus_card_day gives the first day of the rule's collection after a
   day, none before the rhythm's start.
-Returns: FF_NONE, FF_RHYTHM_INVALID, or FF_OVERFLOW outside the calendar.
+Returns: FF_NONE, or a fault (Errors).
+Errors: returns FF_RHYTHM_INVALID, or FF_OVERFLOW outside the calendar.
 */
 extern FaustusFault faustus_card_day(const FaustusCardRule *rule, FaustusDay after, FaustusDay *out_day);
 
@@ -1807,8 +1866,9 @@ Params:
   day        the day the money moved, on both accounts
   out_lines  out; up to capacity lines
   out_count  out; how many there are, or are needed
-Returns: FF_NONE or FF_CAPACITY.
-Errors: an amount of zero or less is a programmer error (asserts).
+Returns: FF_NONE, or a fault (Errors).
+Errors: an amount of zero or less is a programmer error (asserts). Returns
+  FF_CAPACITY.
 */
 extern FaustusFault faustus_card_lines(const FaustusCardRule *rule, const FaustusBalances *balances, FaustusAmount amount, FaustusDay day,
                                        FaustusLine *out_lines, uint32 capacity, uint32 *out_count);
@@ -2324,7 +2384,11 @@ Ownership: chart and rules are read during later calls and must outlive it.
 extern FaustusHistory *faustus_history_create(NexusDataArena *arena, const FaustusChart *chart, const FaustusPeriodRule *rules, uint32 rule_count,
                                               FaustusCurrency currency, FaustusDay today);
 
-/* Returns: FF_NONE, or FF_OVERFLOW with the history unchanged. */
+/*
+Summary: faustus_history_add adds a transaction to the history.
+Returns: FF_NONE, or a fault (Errors).
+Errors: returns FF_OVERFLOW, with the history unchanged.
+*/
 extern FaustusFault faustus_history_add(FaustusHistory *history, const FaustusTransaction *transaction);
 
 /*
@@ -2335,7 +2399,8 @@ Description:
   one is complete, the running period's income. Only money that has arrived under
   an income category is income. Shown per month (faustus_period_view_amount).
   0 with no income.
-Returns: FF_NONE, what faustus_period_containing says, or FF_OVERFLOW.
+Returns: FF_NONE, or a fault (Errors).
+Errors: returns what faustus_period_containing says, or FF_OVERFLOW.
 */
 extern FaustusFault faustus_history_income_monthly(const FaustusHistory *history, FaustusAmount *out_amount);
 
@@ -2347,7 +2412,8 @@ extern FaustusAmount faustus_history_worst_unexpected(const FaustusHistory *hist
 
 /*
 Summary: whether a transaction may be marked unexpected: only a purchase may.
-Returns: FF_NONE, FF_VOID_FINAL or FF_NOT_PURCHASE.
+Returns: FF_NONE, or a fault (Errors).
+Errors: returns FF_VOID_FINAL or FF_NOT_PURCHASE.
 */
 extern FaustusFault faustus_history_mark_check(const FaustusChart *chart, const FaustusTransaction *transaction);
 

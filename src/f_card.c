@@ -8,21 +8,7 @@ which virtual accounts it comes from.
 
 #include "./f_internal.h"
 
-static const FaustusAccount *f_card_account(const FaustusChart *chart, NexusUUID id) {
-  uint32 index;
-
-  for (index = 0u; index < chart->account_count; index++) {
-    if (nexus_uint128_compare(chart->accounts[index].id, id)) {
-      return &chart->accounts[index];
-    }
-  }
-
-  return NULL;
-}
-
 static FaustusFault f_card_account_check(const FaustusAccount *account, FaustusCurrency currency) {
-  uint32 index;
-
   if (account == NULL || account->kind != FAK_MONEY) {
     return FF_ACCOUNT_UNKNOWN;
   }
@@ -35,13 +21,7 @@ static FaustusFault f_card_account_check(const FaustusAccount *account, FaustusC
     return FF_NOT_COUNTED;
   }
 
-  for (index = 0u; index < account->currency_count; index++) {
-    if (account->currencies[index] == currency) {
-      return FF_NONE;
-    }
-  }
-
-  return account->currency_count == 0u ? FF_NONE : FF_CURRENCY_NOT_HELD;
+  return f_ledger_account_holds(account, currency) ? FF_NONE : FF_CURRENCY_NOT_HELD;
 }
 
 FaustusFault faustus_card_check(const FaustusCardRule *rule, const FaustusChart *chart) {
@@ -62,9 +42,9 @@ FaustusFault faustus_card_check(const FaustusCardRule *rule, const FaustusChart 
     return FF_SAME_PLACE;
   }
 
-  fault = f_card_account_check(f_card_account(chart, rule->card), rule->currency);
+  fault = f_card_account_check(f_ledger_account_find(chart, rule->card), rule->currency);
 
-  return fault != FF_NONE ? fault : f_card_account_check(f_card_account(chart, rule->paying_account), rule->currency);
+  return fault != FF_NONE ? fault : f_card_account_check(f_ledger_account_find(chart, rule->paying_account), rule->currency);
 }
 
 FaustusFault faustus_card_day(const FaustusCardRule *rule, FaustusDay after, FaustusDay *out_day) {
@@ -128,7 +108,7 @@ FaustusFault faustus_card_lines(const FaustusCardRule *rule, const FaustusBalanc
   uint32 count;
   uint32 index;
 
-  NEXUS_PROGRAM_PRECONDITION_ALWAYS(amount > 0, "faustus: nothing is collected");
+  NEXUS_PROGRAM_PRECONDITION(amount > 0, "faustus: nothing is collected");
 
   nexus_data_arena_initialize(&arena);
   spent = nexus_data_list_create_in_arena(&arena, NEXUS_SIZEOF(FaustusPart), 8u);

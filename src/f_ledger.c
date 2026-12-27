@@ -8,7 +8,7 @@
 /* WHAT THE CHECKS SHARE                                                         */
 /* ---------------------------------------------------------------------------- */
 
-static const FaustusAccount *f_ledger_account_find(const FaustusChart *chart, NexusUUID id) {
+const FaustusAccount *f_ledger_account_find(const FaustusChart *chart, NexusUUID id) {
   uint32 index;
 
   for (index = 0u; index < chart->account_count; index++) {
@@ -20,7 +20,7 @@ static const FaustusAccount *f_ledger_account_find(const FaustusChart *chart, Ne
   return NULL;
 }
 
-static const FaustusVirtualAccount *f_ledger_virtual_find(const FaustusChart *chart, NexusUUID id) {
+const FaustusVirtualAccount *f_ledger_virtual_find(const FaustusChart *chart, NexusUUID id) {
   uint32 index;
 
   for (index = 0u; index < chart->virtual_account_count; index++) {
@@ -44,7 +44,7 @@ static const FaustusCategory *f_ledger_category_find(const FaustusChart *chart, 
   return NULL;
 }
 
-static boolean f_ledger_account_holds(const FaustusAccount *account, FaustusCurrency currency) {
+boolean f_ledger_account_holds(const FaustusAccount *account, FaustusCurrency currency) {
   uint32 index;
 
   for (index = 0u; index < account->currency_count; index++) {

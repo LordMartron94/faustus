@@ -27,7 +27,7 @@ FaustusFault faustus_suggestion_buffer_fill(const FaustusPeriodRule *rules, uint
   FaustusAmount index;
   FaustusFault  fault;
 
-  NEXUS_PROGRAM_PRECONDITION_ALWAYS(each > 0, "faustus: what is added per period is above zero");
+  NEXUS_PROGRAM_PRECONDITION(each > 0, "faustus: what is added per period is above zero");
 
   periods = lacking > 0 ? ((lacking - 1) / each) + 1 : 0;
 
@@ -150,28 +150,16 @@ static FaustusFault f_suggestion_overdue(NexusDataArena *arena, const FaustusSug
   for (index = 0u; index < books->commitment_count; index++) {
     const FaustusCommitment *commitment = &books->commitments[index];
     const FaustusSchedule   *schedule   = commitment->schedule;
-    FaustusDay               from       = commitment->since > schedule->rhythm.start ? commitment->since : schedule->rhythm.start;
-    FaustusExpected         *expected;
+    FaustusExpected         *expected   = NULL;
     FaustusFault             fault;
     uint32                   found = 0u;
     uint32                   each;
 
-    if (schedule->income || !nexus_uint128_compare(schedule->virtual_account, virtual_account) || from >= books->today) {
+    if (!f_schedule_spends(schedule) || !nexus_uint128_compare(schedule->virtual_account, virtual_account)) {
       continue;
     }
 
-    fault = faustus_schedule_expected(commitment, from, books->today - 1, NULL, 0u, &found);
-
-    if (fault != FF_CAPACITY) {
-      if (fault != FF_NONE) {
-        return fault;
-      }
-
-      continue;
-    }
-
-    expected = (FaustusExpected *)nexus_data_arena_allocate(arena, (uint_large)found * NEXUS_SIZEOF(*expected));
-    fault    = faustus_schedule_expected(commitment, from, books->today - 1, expected, found, &found);
+    fault = f_schedule_expected_list(arena, commitment, commitment->since, books->today - 1, TRUE, &expected, &found);
 
     if (fault != FF_NONE) {
       return fault;

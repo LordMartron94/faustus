@@ -15,7 +15,6 @@ schedule's (f_schedule.c) and the days it renews on a rhythm's (f_period.c).
 static boolean f_subscription_last_day(const FaustusRhythm *notice, FaustusDay renews, FaustusDay *out_day) {
   int64         months = notice->unit == FRU_YEARS ? 12 : 1;
   NexusDateTime date;
-  NexusDateTime from;
 
   if (notice->unit == FRU_DAYS || notice->unit == FRU_WEEKS) {
     *out_day = renews - ((int64)notice->every * (notice->unit == FRU_WEEKS ? 7 : 1)) - 1;
@@ -23,11 +22,11 @@ static boolean f_subscription_last_day(const FaustusRhythm *notice, FaustusDay r
     return nexus_time_date_from_days(*out_day, &date);
   }
 
-  if (!nexus_time_date_from_days(renews, &from) || !nexus_time_date_add_months(from, -(months * (int64)notice->every), &date)) {
+  if (!f_period_months_on(renews, -(months * (int64)notice->every), out_day)) {
     return FALSE;
   }
 
-  *out_day = nexus_time_date_to_days(date) - 1;
+  *out_day -= 1;
 
   return TRUE;
 }
@@ -72,29 +71,11 @@ FaustusFault faustus_subscription_cancel_by(const FaustusSubscription *subscript
   return FF_NONE;
 }
 
-/* How many days a unit of a rhythm lasts at most, in the order of the units. */
-static const int64 faustus_subscription_unit_days[] = {1, 7, 31, 366, 31};
-
 /* Room past a cycle for a clamped month end and a weekend shift. */
 #define FAUSTUS_SUBSCRIPTION_SPARE 31
 
 /* The payments from this many days before today to as many after it keep their money. */
 #define FAUSTUS_SUBSCRIPTION_HELD 31
-
-/* The occurrences due within from..through, in the arena. */
-static FaustusFault f_subscription_expected(NexusDataArena *arena, const FaustusCommitment *commitment, FaustusDay from, FaustusDay through,
-                                            FaustusExpected **out_expected, uint32 *out_count) {
-  uint32       count = 0u;
-  FaustusFault fault = faustus_schedule_expected(commitment, from, through, NULL, 0u, &count);
-
-  if (fault != FF_CAPACITY && fault != FF_NONE) {
-    return fault;
-  }
-
-  *out_expected = (FaustusExpected *)nexus_data_arena_allocate(arena, ((uint_large)count + 1u) * NEXUS_SIZEOF(**out_expected));
-
-  return faustus_schedule_expected(commitment, from, through, *out_expected, count, out_count);
-}
 
 /*
 The first occurrence due on `from` or later that still lacks something; its due
@@ -117,9 +98,9 @@ static FaustusFault f_subscription_next(const FaustusCommitment *commitment, Fau
 
   start = from > rhythm->start ? from : rhythm->start;
   nexus_data_arena_initialize(&arena);
-  fault = f_subscription_expected(&arena, commitment, from,
-                                  start + (2 * (int64)rhythm->every * faustus_subscription_unit_days[rhythm->unit]) + FAUSTUS_SUBSCRIPTION_SPARE,
-                                  &expected, &count);
+  fault = f_schedule_expected_list(&arena, commitment, from,
+                                   start + (2 * (int64)rhythm->every * f_period_unit_days(rhythm->unit)) + FAUSTUS_SUBSCRIPTION_SPARE, FALSE,
+                                   &expected, &count);
 
   for (index = 0u; fault == FF_NONE && index < count; index++) {
     if (faustus_schedule_lacking(&expected[index]) > 0) {
@@ -206,8 +187,7 @@ FaustusFault faustus_subscription_freed(const FaustusCommitment *commitments, ui
 
   NEXUS_PROGRAM_PRECONDITION_ALWAYS(cancelled < commitment_count, "faustus: not one of the commitments");
 
-  if (schedule->income || !nexus_identity_uuid_is_nil(schedule->to_account) || nexus_identity_uuid_is_nil(schedule->virtual_account) ||
-      nexus_uint128_compare(schedule->virtual_account, faustus_ledger_unassigned_id())) {
+  if (!f_schedule_spends(schedule) || schedule->repays) {
     *out_amount = 0;
 
     return FF_NONE;
@@ -238,7 +218,7 @@ FaustusFault faustus_subscription_freed(const FaustusCommitment *commitments, ui
     fault = faustus_schedule_check(commitments[at].schedule);
 
     if (fault == FF_NONE) {
-      fault = f_subscription_expected(&arena, &commitments[at], today - FAUSTUS_SUBSCRIPTION_HELD, through, &expected, &count);
+      fault = f_schedule_expected_list(&arena, &commitments[at], today - FAUSTUS_SUBSCRIPTION_HELD, through, FALSE, &expected, &count);
     }
 
     for (index = 0u; fault == FF_NONE && index < count && spare > 0; index++) {
