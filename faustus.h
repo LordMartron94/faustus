@@ -2267,16 +2267,55 @@ extern FaustusFault faustus_suggestion_moves(const FaustusRules *rules, const Fa
                                              uint32 *out_count);
 
 /*
-Summary: the past the suggestions look at, fed one transaction at a time.
+Summary: the past the suggestions and the Buffer look at, fed one transaction at
+  a time.
+Description: of one currency, the primary one; lines in another count for nothing.
 */
 typedef struct FaustusHistory FaustusHistory;
 
-extern FaustusHistory *faustus_history_create(NexusDataArena *arena, const FaustusPeriodRule *rules, uint32 rule_count, FaustusDay today);
+/*
+Summary: an empty history in the caller's arena.
+Params:
+  chart   its categories say what money in is income
+  rules   the budget periods, as faustus_period_containing takes them
+Ownership: chart and rules are read during later calls and must outlive it.
+*/
+extern FaustusHistory *faustus_history_create(NexusDataArena *arena, const FaustusChart *chart, const FaustusPeriodRule *rules, uint32 rule_count,
+                                              FaustusCurrency currency, FaustusDay today);
 
+/* Returns: FF_NONE, or FF_OVERFLOW with the history unchanged. */
 extern FaustusFault faustus_history_add(FaustusHistory *history, const FaustusTransaction *transaction);
 
-/* Summary: the worst twelve months of payments marked unexpected. */
+/*
+Summary: the average net income of a month.
+Description:
+  The income of the complete budget periods of the last 12 months, from the one of
+  the first income on, over their number: a period without income counts. Before
+  one is complete, the running period's income. Only money that has arrived under
+  an income category is income. Shown per month (faustus_period_view_amount).
+  0 with no income.
+Returns: FF_NONE, what faustus_period_containing says, or FF_OVERFLOW.
+*/
+extern FaustusFault faustus_history_income_monthly(const FaustusHistory *history, FaustusAmount *out_amount);
+
+/*
+Summary: the most paid in any twelve months for what was marked unexpected, less
+  what of it was refunded.
+*/
 extern FaustusAmount faustus_history_worst_unexpected(const FaustusHistory *history);
+
+/*
+Summary: whether a transaction may be marked unexpected: only a purchase may.
+Returns: FF_NONE, FF_VOID_FINAL or FF_NOT_PURCHASE.
+*/
+extern FaustusFault faustus_history_mark_check(const FaustusChart *chart, const FaustusTransaction *transaction);
+
+/*
+Summary: what left a virtual account through a transaction that is not marked
+  unexpected: spent from it or moved out. 0 for a marked or void one, an exchange,
+  and one that leaves as much in it as it took.
+*/
+extern FaustusAmount faustus_history_unmarked(const FaustusTransaction *transaction, NexusUUID virtual_account, FaustusCurrency currency);
 
 /* Summary: a move made in 3 of the last 4 periods, at its middle amount. */
 extern FaustusFault faustus_suggestion_repeated_moves(const FaustusHistory *history, FaustusSuggestion *out_suggestions, uint32 capacity,
@@ -2298,6 +2337,20 @@ Summary: the Buffer's suggested size: a month of average net income, or the wors
   twelve months of unexpected payments when more. 0 with no income.
 */
 extern FaustusAmount faustus_suggestion_buffer_size(FaustusAmount monthly_income, FaustusAmount worst_year_unexpected);
+
+/*
+Summary: how long it takes to add what the Buffer lacks, an amount each budget
+  period, the running one first.
+Params:
+  lacking      what is still to add; 0 or less takes no period
+  each         what is added per period
+  out_periods  out; how many periods it takes
+  out_by       out; the last day of the last of them, FAUSTUS_DAY_NONE for none
+Errors: each of 0 or less is a programmer error (asserts). Returns FF_NONE, what
+  faustus_period_containing says, or FF_OVERFLOW past 1200 periods.
+*/
+extern FaustusFault faustus_suggestion_buffer_fill(const FaustusPeriodRule *rules, uint32 rule_count, FaustusDay today, FaustusAmount lacking,
+                                                   FaustusAmount each, uint32 *out_periods, FaustusDay *out_by);
 
 /* ---------------------------------------------------------------------------- */
 /* DRAFTS                                                                        */
