@@ -466,6 +466,7 @@ FaustusFault faustus_suggestion_repeated_moves(const FaustusHistory *history, Fa
       if (times % 2u == 0u) {
         middle = amounts[(times / 2u) - 1u] + ((middle - amounts[(times / 2u) - 1u]) / 2);
       }
+
       f_suggestion_add(&list, FSK_REPEATED_MOVE, sign > 0 ? move->into : move->from, sign > 0 ? move->from : move->into, middle,
                        faustus_suggestion_state(latest, sign));
     }
