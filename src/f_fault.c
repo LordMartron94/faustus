@@ -37,7 +37,7 @@ const char *faustus_fault_describe(FaustusFault fault) {
       "Only an estimated amount is corrected.",
       "Only money still to leave or arrive is an estimate.",
       "The money has left: its account no longer changes.",
-      "Only a purchase can be refunded or paid from another account.",
+      "Only a purchase can be refunded, paid from another account or marked unexpected.",
       "It has a refund: void the refund first.",
       "A refund is voided and entered again, not changed.",
       "The refunds would be more than was paid.",
