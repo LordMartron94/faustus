@@ -404,7 +404,14 @@ To be agreed with Mr. Hoorn. Owed EUR 1,000.00 on 1 January 2026.
 - **Runway:** `faustus_runway_project` over a scenario the module fills.
 - **Suggestions:** one function per rule, each returning figures and a `state`
   number. The module stores the state of a dismissed one and hides the
-  suggestion while it comes back with the same number.
+  suggestion while it comes back with the same number; nothing changes by
+  itself. `faustus_suggestion_moves` covers overspent accounts (Unassigned, the
+  Buffer as far as unexpected purchases go, returning accounts, others without a
+  target; never bill or dated-target money) and places idle money.
+  `faustus_suggestion_repeated_moves` and `faustus_suggestion_schedule` read a
+  `FaustusHistory`; `faustus_suggestion_shortfalls` reads a forecast,
+  `faustus_suggestion_debts` what waits for extra repayment,
+  `faustus_suggestion_estimate` a schedule's settled payments.
 
 ## Reports
 
