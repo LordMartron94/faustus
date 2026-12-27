@@ -191,7 +191,8 @@ static boolean f_suggestion_is_source(const FaustusSuggestionBooks *books, Nexus
     return is_buffer;
   }
 
-  if (is_buffer || f_suggestion_is_spoken_for(books, virtual_account)) {
+  /* Unassigned is offered ahead of the sources, less what waits for the division. */
+  if (is_buffer || nexus_uint128_compare(virtual_account, faustus_ledger_unassigned_id()) || f_suggestion_is_spoken_for(books, virtual_account)) {
     return FALSE;
   }
 
@@ -286,7 +287,7 @@ static void f_suggestion_cover(FaustusSuggestionList *list, const FaustusSuggest
 static void f_suggestion_place(FaustusSuggestionList *list, NexusUUID subject, FaustusAmount lacking, FaustusAmount *unassigned, uint64 state) {
   FaustusAmount given = *unassigned < lacking ? *unassigned : lacking;
 
-  if (given <= 0) {
+  if (given <= 0 || nexus_uint128_compare(subject, faustus_ledger_unassigned_id())) {
     return;
   }
 

@@ -23,7 +23,7 @@ schedules spotted in the past and the estimates that drifted.
 #define F_SPARE     14u /* keeps its money and has no target */
 #define F_BUFFER    15u
 #define F_GROCERIES 16u
-#define F_VIRTUALS  7u
+#define F_VIRTUALS  8u /* Unassigned first, as in the module's chart */
 
 static FaustusCurrency f_currency(void) {
   FaustusCurrency currency = FAUSTUS_CURRENCY_NONE;
@@ -87,8 +87,10 @@ static void f_budget(NexusDataArena *arena, FBudget *budget) {
 
   nexus_memory_object_clear(*budget);
 
-  for (index = 0u; index < F_VIRTUALS; index++) {
-    budget->virtuals[index].id = f_id((uint8)(F_HOLIDAY + index));
+  budget->virtuals[0].id = faustus_ledger_unassigned_id();
+
+  for (index = 1u; index < F_VIRTUALS; index++) {
+    budget->virtuals[index].id = f_id((uint8)(F_HOLIDAY + index - 1u));
   }
 
   budget->buckets[0] = f_bucket(F_FUN, FBK_FIXED);
@@ -170,6 +172,26 @@ static void f_test_overspent(void) {
   /* A deeper shortfall is something new. */
   f_holds(&budget, 9u, F_GROCERIES, -1);
   F_CHECK(f_moves(&budget, out) > 0u && out[0].state != state);
+  nexus_data_arena_release(&arena);
+}
+
+/* Unassigned is offered once, and what waits for the division not at all. */
+static void f_test_overspent_unassigned(void) {
+  FaustusSuggestion out[F_CAPACITY_USED];
+  NexusDataArena    arena;
+  FBudget           budget;
+
+  nexus_data_arena_initialize(&arena);
+  f_budget(&arena, &budget);
+  f_holds(&budget, 1u, F_GROCERIES, -5000);
+  f_holds(&budget, 8u, 0u, 2000);
+
+  F_CHECK(f_moves(&budget, out) == 1u);
+  F_CHECK(nexus_uint128_compare(out[0].other, faustus_ledger_unassigned_id()) && out[0].amount == 2000);
+
+  budget.books.waiting = 1500;
+  F_CHECK(f_moves(&budget, out) == 1u);
+  F_CHECK(nexus_uint128_compare(out[0].other, faustus_ledger_unassigned_id()) && out[0].amount == 500);
   nexus_data_arena_release(&arena);
 }
 
@@ -546,6 +568,7 @@ static void f_test_buckets(void) {
 
 int main(void) {
   f_test_overspent();
+  f_test_overspent_unassigned();
   f_test_idle();
   f_test_repeated();
   f_test_shortfalls();
