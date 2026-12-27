@@ -403,6 +403,17 @@ To be agreed with Mr. Hoorn. Owed EUR 1,000.00 on 1 January 2026.
   number. The module stores the state of a dismissed one and hides the
   suggestion while it comes back with the same number.
 
+## Statements
+
+`faustus_statement_account` draws up one money account in one currency over a
+stretch of days: the opening balance, every transaction that changed it with the
+balance after it and whether a check covers it, what is still to leave or arrive
+at the end, and the totals by purpose, which add up to closing less opening. It
+takes no filter, so no entry can be left out. Entries stand on the day the money
+moved, as the bank has them, so totals are by that day too. Net worth over only
+the accounts an owner chose counts balances with
+`faustus_balances_add_without`.
+
 ## Choices made here
 
 These are settled by the design and may be overruled.
