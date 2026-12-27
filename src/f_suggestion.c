@@ -27,7 +27,7 @@ FaustusFault faustus_suggestion_buffer_fill(const FaustusPeriodRule *rules, uint
 
   NEXUS_PROGRAM_PRECONDITION_ALWAYS(each > 0, "faustus: what is added per period is above zero");
 
-  periods = lacking > 0 ? (lacking - 1) / each + 1 : 0;
+  periods = lacking > 0 ? ((lacking - 1) / each) + 1 : 0;
 
   if (periods > FAUSTUS_SUGGESTION_PERIODS) {
     return FF_OVERFLOW;
