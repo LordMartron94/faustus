@@ -89,3 +89,12 @@ struct FaustusHistory {
   FaustusCurrency currency;
   FaustusDay      today;
 };
+
+/*
+Summary: a debt's required payments after `today`, none on or before
+  paused_until: out_payments, zeroed by the caller, gets each at its day less
+  today.
+Returns: FF_NONE, or FF_OVERFLOW when the debt outgrows the numbers.
+*/
+extern FaustusFault f_debt_required_payments(const FaustusDebtTerms *terms, uint32 term_count, FaustusAmount owed, FaustusDay today,
+                                             FaustusDay paused_until, FaustusAmount *out_payments, uint32 day_count);

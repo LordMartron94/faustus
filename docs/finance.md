@@ -401,7 +401,15 @@ To be agreed with Mr. Hoorn. Owed EUR 1,000.00 on 1 January 2026.
 | 12% paused until 1 March, then 6%, 2,000.00 | repaid 1 March, 19.40 interest (59 days at 12%) |
 | 12%, 5.00 a month | never repaid |
 | 0%, finish by 30 April, payments on the 15th | 250.00 a payment |
-- **Runway:** `faustus_runway_project` over a scenario the module fills.
+- **Runway:** `faustus_runway_project` over a scenario the module fills: the
+  money to live on, spending per virtual account and budget period, the
+  schedules to count, debts with their terms, single amounts and the choices
+  that override spending or a schedule's amount. It goes day by day and gives
+  the first day not covered, the money left at each period's end and the gap to
+  a target. `faustus_runway_history` says which past periods to average
+  (`faustus_runway_average`); with fewer than
+  `FAUSTUS_RUNWAY_HISTORY_LEAST`, `faustus_runway_budgeted` gives the fixed
+  buckets instead. `faustus_runway_would` applies a choice to what was spent.
 - **Suggestions:** one function per rule, each returning figures and a `state`
   number. The module stores the state of a dismissed one and hides the
   suggestion while it comes back with the same number; nothing changes by
