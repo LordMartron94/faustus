@@ -2189,27 +2189,97 @@ Summary: the Buffer's suggested size: a month of average net income, or the wors
 extern FaustusAmount faustus_suggestion_buffer_size(FaustusAmount monthly_income, FaustusAmount worst_year_unexpected);
 
 /* ---------------------------------------------------------------------------- */
-/* REPORTS (outline)                                                             */
+/* REPORTS                                                                       */
 /* ---------------------------------------------------------------------------- */
 
 /*
-Summary: totals by category and virtual account of the transactions of a stretch,
-  for the analytics views and the account statement. A statement's opening and
-  closing balances are faustus_balances_account as of those days.
+Summary: faustus_report_periods lists the budget periods of a stretch, the first
+  and the last cut to it, which is what a month means to a report.
+Params:
+  rules      as faustus_period_containing takes them
+  out_count  out; how many there are
+Returns: FF_NONE, what faustus_period_containing says, or FF_CAPACITY, with
+  out_periods then holding the first `capacity` of them and out_count all.
 */
-typedef struct FaustusReport FaustusReport;
+extern FaustusFault faustus_report_periods(const FaustusPeriodRule *rules, uint32 rule_count, FaustusPeriod stretch, FaustusPeriod *out_periods,
+                                           uint32 capacity, uint32 *out_count);
 
-/* amount: the sum of the FAK_OUTSIDE lines: above zero spent, below zero received. */
+/*
+Summary: the year of a report: the budget periods that start within the 12 months
+  ending with the one that holds the day.
+Returns: FF_NONE or what faustus_period_containing says.
+*/
+extern FaustusFault faustus_report_year(const FaustusPeriodRule *rules, uint32 rule_count, FaustusDay day, FaustusPeriod *out_stretch);
+
+/*
+Summary: the same days a year earlier, which a report compares a stretch with.
+Params: stretch  in the years 0001 to 9999
+*/
+extern FaustusPeriod faustus_report_year_before(FaustusPeriod stretch);
+
+/* Summary: whether money of a total was spent or received. */
+typedef enum FaustusFlowKind {
+  FFK_SPENDING,
+  FFK_INCOME,
+
+  FFK_COUNT
+} FaustusFlowKind;
+
+/*
+Summary: what was spent or received in one period on one category, from one
+  virtual account and money account, with one party. Each ID may be nil.
+Fields:
+  amount  in the report's currency: what was spent, refunds taken off, or what
+          was received
+  period  the index of the period
+*/
 typedef struct FaustusTotal {
   NexusUUID       category;
   NexusUUID       virtual_account;
+  NexusUUID       account;
+  NexusUUID       party;
   FaustusAmount   amount;
-  FaustusCurrency currency;
+  uint32          period;
+  FaustusFlowKind kind;
 } FaustusTotal;
 
-extern FaustusReport *faustus_report_create(NexusDataArena *arena, FaustusPeriod stretch);
+typedef struct FaustusReport FaustusReport;
 
+/*
+Summary: faustus_report_create starts the totals of some periods.
+Description:
+  What counts is what the outside world's lines say: money under an income
+  category, or coming in under none and refunding nothing, is income; all else
+  is spending, a refund below zero. Transfers, moves, exchanges, investing,
+  borrowing and repaying are neither. A transaction counts by its day. Where
+  several money accounts paid, or received, each category is split between them
+  by faustus_money_apportion. A foreign amount is converted at the rate given.
+Params:
+  chart    its categories say which are income; kept: it must outlive the report
+  periods  apart and in order; copied
+  rates    from a currency into `currency`; of two of one currency the later in
+           the array counts; kept
+*/
+extern FaustusReport *faustus_report_create(NexusDataArena *arena, const FaustusChart *chart, const FaustusPeriod *periods, uint32 period_count,
+                                            const FaustusRate *rates, uint32 rate_count, FaustusCurrency currency);
+
+/*
+Returns: FF_NONE, FF_CURRENCY_UNKNOWN for a missing rate, or FF_OVERFLOW; the
+  report is unchanged unless FF_NONE.
+*/
 extern FaustusFault faustus_report_add(FaustusReport *report, const FaustusTransaction *transaction);
 
-/* Params: cursor  in and out; 0 to begin */
+/*
+Summary: the next total, by period, then spending before income, then by
+  category, virtual account, account and party.
+Params: cursor  in and out; 0 to begin. Add nothing while walking.
+*/
 extern boolean faustus_report_next(const FaustusReport *report, uint32 *cursor, FaustusTotal *out_total);
+
+/*
+Summary: what a virtual account holds at its period's end, by its figures; below
+  zero the budget did not hold.
+*/
+static NEXUS_MAYBE_UNUSED FaustusAmount faustus_report_held(const FaustusFigure *figure) {
+  return figure->before_spending - figure->spent;
+}
