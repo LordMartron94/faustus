@@ -141,20 +141,21 @@ static boolean f_figures_is_move(const FaustusTransaction *transaction) {
 }
 
 FaustusFault faustus_figures_add(FaustusFigures *figures, const FaustusTransaction *transaction) {
-  const FaustusPeriod period      = figures->figures.period;
-  NexusUUID           unassigned  = faustus_ledger_unassigned_id();
-  uint32              flags       = transaction->flags;
-  FaustusDay          counted     = faustus_transaction_counted_day(transaction);
-  boolean             is_within   = counted >= period.first && counted <= period.last;
-  boolean             is_held     = transaction->day <= period.last || counted <= period.last;
-  boolean             is_division = (flags & FAUSTUS_TRANSACTION_DIVISION) != 0u;
-  boolean             is_return   = (flags & FAUSTUS_TRANSACTION_RETURN) != 0u;
-  boolean             is_income   = faustus_transaction_is_divided_income(transaction);
-  boolean             is_refund   = !nexus_identity_uuid_is_nil(transaction->refunds);
-  boolean             is_spending = f_figures_is_spending(transaction);
-  boolean             is_move     = !is_division && !is_return;
-  uint64              amounts     = figures->amounts;
-  uint32              index;
+  const FaustusPeriod period     = figures->figures.period;
+  NexusUUID           unassigned = faustus_ledger_unassigned_id();
+  uint32              flags      = transaction->flags;
+  FaustusDay          counted    = faustus_transaction_counted_day(transaction);
+
+  boolean is_within   = counted >= period.first && counted <= period.last;
+  boolean is_held     = transaction->day <= period.last || counted <= period.last;
+  boolean is_division = (flags & FAUSTUS_TRANSACTION_DIVISION) != 0u;
+  boolean is_return   = (flags & FAUSTUS_TRANSACTION_RETURN) != 0u;
+  boolean is_income   = faustus_transaction_is_divided_income(transaction);
+  boolean is_refund   = !nexus_identity_uuid_is_nil(transaction->refunds);
+  boolean is_spending = f_figures_is_spending(transaction);
+  boolean is_move     = !is_division && !is_return;
+  uint64  amounts     = figures->amounts;
+  uint32  index;
 
   if ((flags & FAUSTUS_TRANSACTION_VOID) != 0u) {
     return FF_NONE;
