@@ -574,7 +574,71 @@ static void f_rules_test(void) {
   F_CHECK(faustus_waterfall_rules_check(&rules, &chart, NULL) == FF_RHYTHM_INVALID);
 }
 
+/* What is overdue from before the schedule's days changed is still asked for. */
+static void f_overdue_bills_test(void) {
+  FaustusSchedule   rent = f_schedule(1u, "2026-12-05", 1u, FRU_MONTHS, 115000);
+  FaustusCommitment commitment;
+  FaustusExpected   kept;
+  FaustusAmount     amounts[2] = {115000, 115000};
+  uint32            periods[2] = {1u, 1u};
+
+  nexus_memory_object_clear(commitment);
+  nexus_memory_object_clear(kept);
+  kept.schedule         = rent.id;
+  kept.due              = f_day("2026-11-01");
+  commitment.schedule   = &rent;
+  commitment.since      = f_day("2026-12-01");
+  commitment.kept       = &kept;
+  commitment.kept_count = 1u;
+  f_bills_check(&commitment, 1u, NULL, 0u, "2026-12-01", "2026-12-31", amounts, periods, 2u);
+}
+
+/* With budget periods shorter than a month, a monthly bill is still asked in full, in the period it is due. */
+static void f_weekly_periods_test(void) {
+  FaustusPeriodRule weekly = f_monthly();
+  FaustusSchedule   rent   = f_schedule(1u, "2027-01-01", 1u, FRU_MONTHS, 115000);
+  FaustusCommitment commitment;
+  FaustusBill       bills[4];
+  uint32            count = 0u;
+
+  weekly.rhythm = f_rhythm("2026-11-30", 1u, FRU_WEEKS);
+  nexus_memory_object_clear(commitment);
+  commitment.schedule = &rent;
+  commitment.since    = f_day("2026-12-01");
+
+  F_CHECK(faustus_schedule_bills(&commitment, 1u, NULL, 0u, &weekly, 1u, f_period("2026-12-07", "2026-12-13"), bills, 4u, &count) == FF_NONE);
+  F_CHECK(count == 0u);
+  F_CHECK(faustus_schedule_bills(&commitment, 1u, NULL, 0u, &weekly, 1u, f_period("2026-12-28", "2027-01-03"), bills, 4u, &count) == FF_NONE);
+  F_CHECK(count == 1u && bills[0].amount == 115000 && bills[0].periods == 1u);
+}
+
+/* A yearly own period from the 15th of March: what is left returns when it ends, not from the 1st. */
+static void f_longer_own_leftovers_test(void) {
+  FaustusPeriodRule monthly = f_monthly();
+  FaustusBucket     bucket  = f_bucket(1u, FBK_FIXED, 60000, 1u);
+  FaustusRules      rules;
+  FaustusFigures   *figures;
+  NexusDataArena    arena;
+
+  bucket.own_period = f_rhythm("2026-03-15", 1u, FRU_YEARS);
+  rules             = f_rules(&monthly, &bucket, 1u);
+
+  nexus_data_arena_initialize(&arena);
+  figures = faustus_figures_create(&arena, &rules, f_period("2027-03-01", "2027-03-31"), f_day("2027-03-14"));
+  f_divided(figures, "2027-02-01", "2027-02-01", 101u, 60000);
+  F_CHECK(f_figure(faustus_figures_get(figures), 101u)->unspent == 0);
+
+  figures = faustus_figures_create(&arena, &rules, f_period("2027-03-01", "2027-03-31"), f_day("2027-03-16"));
+  f_divided(figures, "2027-02-01", "2027-02-01", 101u, 60000);
+  f_spent(figures, "2027-03-10", 101u, 45000);
+  F_CHECK(f_figure(faustus_figures_get(figures), 101u)->since == f_day("2027-03-15"));
+  F_CHECK(f_figure(faustus_figures_get(figures), 101u)->unspent == 15000);
+  nexus_data_arena_release(&arena);
+}
+
 int main(void) {
+  f_weekly_periods_test();
+  f_longer_own_leftovers_test();
   f_fill_test();
   f_date_test();
   f_bills_figures_test();
@@ -583,6 +647,7 @@ int main(void) {
   f_leftovers_test();
   f_own_leftovers_test();
   f_rules_test();
+  f_overdue_bills_test();
 
   return 0;
 }

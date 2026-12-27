@@ -357,13 +357,47 @@ static void f_schedule_bill_put(FaustusBill *out_bills, uint32 capacity, uint32 
   (*count)++;
 }
 
+FaustusFault f_schedule_expected_list(NexusDataArena *arena, const FaustusCommitment *commitment, FaustusDay from, FaustusDay through,
+                                      boolean with_overdue, FaustusExpected **out_expected, uint32 *out_count) {
+  FaustusExpected *list;
+  FaustusFault     fault;
+  uint32           found = 0u;
+  uint32           index;
+
+  *out_count = 0u;
+  fault      = faustus_schedule_expected(commitment, from, through, NULL, 0u, &found);
+
+  if (fault != FF_CAPACITY && fault != FF_NONE) {
+    return fault;
+  }
+
+  list  = (FaustusExpected *)nexus_data_arena_allocate(arena, ((uint_large)found + commitment->kept_count + 1u) * NEXUS_SIZEOF(*list));
+  fault = faustus_schedule_expected(commitment, from, through, list, found, &found);
+
+  /* What was expected before the schedule's days changed keeps its place, though the rhythm is not followed from before since. */
+  for (index = 0u; with_overdue && fault == FF_NONE && index < commitment->kept_count; index++) {
+    if (commitment->kept[index].due < commitment->since) {
+      FaustusExpected expected = f_schedule_occurrence(commitment, commitment->kept[index].due);
+
+      f_schedule_insert(list, found, &expected);
+      found++;
+    }
+  }
+
+  *out_expected = list;
+  *out_count    = found;
+
+  return fault;
+}
+
 FaustusFault faustus_schedule_bills(const FaustusCommitment *commitments, uint32 commitment_count, const FaustusPayment *payments,
                                     uint32 payment_count, const FaustusPeriodRule *rules, uint32 rule_count, FaustusPeriod period,
                                     FaustusBill *out_bills, uint32 capacity, uint32 *out_count) {
-  NexusDataArena arena;
-  FaustusFault   fault = FF_NONE;
-  uint32         count = 0u;
-  uint32         at;
+  static const FaustusRhythm month = {0, 1u, FRU_MONTHS};
+  NexusDataArena             arena;
+  FaustusFault               fault = FF_NONE;
+  uint32                     count = 0u;
+  uint32                     at;
 
   NEXUS_PROGRAM_PRECONDITION_ALWAYS(rule_count > 0u, "faustus: no period rule");
   nexus_data_arena_initialize(&arena);
@@ -394,14 +428,7 @@ FaustusFault faustus_schedule_bills(const FaustusCommitment *commitments, uint32
     bill.virtual_account = schedule->virtual_account;
 
     through = period.last + ((int64)schedule->rhythm.every * faustus_schedule_unit_days[schedule->rhythm.unit]) + FAUSTUS_SCHEDULE_SPARE;
-    fault   = faustus_schedule_expected(commitment, commitment->since, through, NULL, 0u, &found);
-
-    if (fault != FF_CAPACITY && fault != FF_NONE) {
-      break;
-    }
-
-    expected = (FaustusExpected *)nexus_data_arena_allocate(&arena, ((uint_large)found + 1u) * NEXUS_SIZEOF(*expected));
-    fault    = faustus_schedule_expected(commitment, commitment->since, through, expected, found, &found);
+    fault   = f_schedule_expected_list(&arena, commitment, commitment->since, through, TRUE, &expected, &found);
 
     /* What was paid this period, or is due by its end. */
     for (index = 0u; fault == FF_NONE && index < found; index++) {
@@ -422,7 +449,8 @@ FaustusFault faustus_schedule_bills(const FaustusCommitment *commitments, uint32
       }
     }
 
-    is_longer = f_period_is_longer(&schedule->rhythm, &rules[rule_count - 1u].rhythm);
+    /* A bill due monthly or more often is asked in full, however short the budget's periods. */
+    is_longer = f_period_is_longer(&schedule->rhythm, &rules[rule_count - 1u].rhythm) && f_period_is_longer(&schedule->rhythm, &month);
 
     /* A rarer one saves for its next occurrence in the periods that have none of it. */
     for (index = 0u; fault == FF_NONE && is_longer && !is_billed && index < found; index++) {

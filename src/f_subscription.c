@@ -81,21 +81,6 @@ static const int64 faustus_subscription_unit_days[] = {1, 7, 31, 366, 31};
 /* The payments from this many days before today to as many after it keep their money. */
 #define FAUSTUS_SUBSCRIPTION_HELD 31
 
-/* The occurrences due within from..through, in the arena. */
-static FaustusFault f_subscription_expected(NexusDataArena *arena, const FaustusCommitment *commitment, FaustusDay from, FaustusDay through,
-                                            FaustusExpected **out_expected, uint32 *out_count) {
-  uint32       count = 0u;
-  FaustusFault fault = faustus_schedule_expected(commitment, from, through, NULL, 0u, &count);
-
-  if (fault != FF_CAPACITY && fault != FF_NONE) {
-    return fault;
-  }
-
-  *out_expected = (FaustusExpected *)nexus_data_arena_allocate(arena, ((uint_large)count + 1u) * NEXUS_SIZEOF(**out_expected));
-
-  return faustus_schedule_expected(commitment, from, through, *out_expected, count, out_count);
-}
-
 /*
 The first occurrence due on `from` or later that still lacks something; its due
 is FAUSTUS_DAY_NONE when there is none within two cycles.
@@ -117,9 +102,9 @@ static FaustusFault f_subscription_next(const FaustusCommitment *commitment, Fau
 
   start = from > rhythm->start ? from : rhythm->start;
   nexus_data_arena_initialize(&arena);
-  fault = f_subscription_expected(&arena, commitment, from,
-                                  start + (2 * (int64)rhythm->every * faustus_subscription_unit_days[rhythm->unit]) + FAUSTUS_SUBSCRIPTION_SPARE,
-                                  &expected, &count);
+  fault = f_schedule_expected_list(&arena, commitment, from,
+                                   start + (2 * (int64)rhythm->every * faustus_subscription_unit_days[rhythm->unit]) + FAUSTUS_SUBSCRIPTION_SPARE,
+                                   FALSE, &expected, &count);
 
   for (index = 0u; fault == FF_NONE && index < count; index++) {
     if (faustus_schedule_lacking(&expected[index]) > 0) {
@@ -238,7 +223,7 @@ FaustusFault faustus_subscription_freed(const FaustusCommitment *commitments, ui
     fault = faustus_schedule_check(commitments[at].schedule);
 
     if (fault == FF_NONE) {
-      fault = f_subscription_expected(&arena, &commitments[at], today - FAUSTUS_SUBSCRIPTION_HELD, through, &expected, &count);
+      fault = f_schedule_expected_list(&arena, &commitments[at], today - FAUSTUS_SUBSCRIPTION_HELD, through, FALSE, &expected, &count);
     }
 
     for (index = 0u; fault == FF_NONE && index < count && spare > 0; index++) {

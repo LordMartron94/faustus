@@ -48,3 +48,10 @@ extern boolean f_period_number(const FaustusRhythm *rhythm, FaustusDay day, int6
 
 /* Summary: the decimals of a currency; FALSE for one Faustus does not know. */
 extern boolean f_money_digits_find(FaustusCurrency currency, uint32 *out_digits);
+
+/*
+Summary: faustus_schedule_expected into a list of the arena's. with_overdue adds the kept occurrences due before
+commitment->since, which the schedule expected before its days changed.
+*/
+extern FaustusFault f_schedule_expected_list(NexusDataArena *arena, const FaustusCommitment *commitment, FaustusDay from, FaustusDay through,
+                                             boolean with_overdue, FaustusExpected **out_expected, uint32 *out_count);

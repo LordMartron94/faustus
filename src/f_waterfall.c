@@ -974,6 +974,7 @@ static FaustusFault f_waterfall_ahead_pay(NexusDataArena *arena, NexusDataList *
   for (index = 0u; fault == FF_NONE && index < commitment_count; index++) {
     const FaustusSchedule *schedule = commitments[index].schedule;
     FaustusDay             first    = from > commitments[index].since ? from : commitments[index].since;
+    boolean                is_open  = from <= commitments[index].since; /* what is overdue is still to pay */
     FaustusExpected       *expected = NULL;
     uint32                 count    = 0u;
     uint32                 each;
@@ -985,18 +986,13 @@ static FaustusFault f_waterfall_ahead_pay(NexusDataArena *arena, NexusDataList *
 
     first = first > schedule->rhythm.start ? first : schedule->rhythm.start;
 
-    if (first > through) {
+    if (first > through && !is_open) {
       continue;
     }
 
-    fault = faustus_schedule_expected(&commitments[index], first, through, NULL, 0u, &count);
+    fault = f_schedule_expected_list(arena, &commitments[index], first, through, is_open, &expected, &count);
 
-    if (fault == FF_CAPACITY) {
-      expected = (FaustusExpected *)nexus_data_arena_allocate(arena, (uint_large)count * NEXUS_SIZEOF(*expected));
-      fault    = faustus_schedule_expected(&commitments[index], first, through, expected, count, &count);
-    }
-
-    for (each = 0u; fault == FF_NONE && expected != NULL && each < count; each++) {
+    for (each = 0u; fault == FF_NONE && each < count; each++) {
       FaustusAhead *account = f_waterfall_ahead_get(accounts, schedule->virtual_account);
 
       account->balance = f_waterfall_clamp(f_waterfall_plus(nexus_int128_from_int64(account->balance), -faustus_schedule_lacking(&expected[each])));
@@ -1029,8 +1025,21 @@ static FaustusFault f_waterfall_ahead_figures(NexusDataArena *arena, const Faust
 
   /* What is still open from before is paid already, or the running period's. */
   for (index = 0u; index < commitment_count; index++) {
-    coming[index]       = commitments[index];
-    coming[index].since = figures->period.first > coming[index].since ? figures->period.first : coming[index].since;
+    const FaustusCommitment *commitment = &commitments[index];
+    FaustusExpected *kept = (FaustusExpected *)nexus_data_arena_allocate(arena, ((uint_large)commitment->kept_count + 1u) * NEXUS_SIZEOF(*kept));
+    uint32           each;
+
+    coming[index]            = *commitment;
+    coming[index].since      = figures->period.first > commitment->since ? figures->period.first : commitment->since;
+    coming[index].kept       = kept;
+    coming[index].kept_count = 0u;
+
+    for (each = 0u; each < commitment->kept_count; each++) {
+      if (commitment->kept[each].due >= coming[index].since) {
+        kept[coming[index].kept_count] = commitment->kept[each];
+        coming[index].kept_count++;
+      }
+    }
   }
 
   fault = faustus_schedule_bills(coming, commitment_count, payments, payment_count, rules->periods, rules->period_count, figures->period, NULL, 0u,
