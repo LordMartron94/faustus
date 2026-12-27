@@ -59,6 +59,25 @@ typedef struct FaustusSuggestionList {
   uint32             count; /* all of them, past the capacity too */
 } FaustusSuggestionList;
 
+static FaustusSuggestionList f_suggestion_list(FaustusSuggestion *out_suggestions, uint32 capacity) {
+  FaustusSuggestionList list;
+
+  list.out      = out_suggestions;
+  list.capacity = capacity;
+  list.count    = 0u;
+
+  return list;
+}
+
+/* What a call returns: what went wrong, or else whether all of it fit. */
+static FaustusFault f_suggestion_done(const FaustusSuggestionList *list, FaustusFault fault) {
+  if (fault != FF_NONE) {
+    return fault;
+  }
+
+  return list->count > list->capacity ? FF_CAPACITY : FF_NONE;
+}
+
 static void f_suggestion_add(FaustusSuggestionList *list, FaustusSuggestionKind kind, NexusUUID subject, NexusUUID other, FaustusAmount amount,
                              uint64 state) {
   if (list->count < list->capacity) {
@@ -288,7 +307,7 @@ static void f_suggestion_place(FaustusSuggestionList *list, NexusUUID subject, F
 }
 
 FaustusFault faustus_suggestion_moves(const FaustusSuggestionBooks *books, FaustusSuggestion *out_suggestions, uint32 capacity, uint32 *out_count) {
-  FaustusSuggestionList     list = {out_suggestions, capacity, 0u};
+  FaustusSuggestionList     list = f_suggestion_list(out_suggestions, capacity);
   FaustusSuggestionAccount *accounts;
   FaustusAmount            *placed; /* to each account for its overdue bills, by its place */
   FaustusAmount             unassigned = faustus_balances_virtual(books->balances, faustus_ledger_unassigned_id(), books->rules->currency);
@@ -356,7 +375,7 @@ FaustusFault faustus_suggestion_moves(const FaustusSuggestionBooks *books, Faust
   nexus_data_arena_release(&arena);
   *out_count = list.count;
 
-  return fault != FF_NONE ? fault : list.count > capacity ? FF_CAPACITY : FF_NONE;
+  return f_suggestion_done(&list, fault);
 }
 
 /* As many periods as a repeated move is looked for over, and in how many it has to be. */
@@ -413,7 +432,7 @@ static boolean f_suggestion_same_two(const FaustusHistoryMove *first, const Faus
 
 FaustusFault faustus_suggestion_repeated_moves(const FaustusHistory *history, FaustusSuggestion *out_suggestions, uint32 capacity,
                                                uint32 *out_count) {
-  FaustusSuggestionList list  = {out_suggestions, capacity, 0u};
+  FaustusSuggestionList list  = f_suggestion_list(out_suggestions, capacity);
   uint_large            count = nexus_data_list_length_get(history->moves);
   FaustusPeriod         periods[FAUSTUS_SUGGESTION_MOVE_PERIODS];
   FaustusFault          fault;
@@ -471,12 +490,12 @@ FaustusFault faustus_suggestion_repeated_moves(const FaustusHistory *history, Fa
 
   *out_count = list.count;
 
-  return list.count > capacity ? FF_CAPACITY : FF_NONE;
+  return f_suggestion_done(&list, FF_NONE);
 }
 
 FaustusFault faustus_suggestion_shortfalls(const FaustusSuggestionBooks *books, const FaustusForecast *forecast, uint32 forecast_count,
                                            FaustusSuggestion *out_suggestions, uint32 capacity, uint32 *out_count) {
-  FaustusSuggestionList list = {out_suggestions, capacity, 0u};
+  FaustusSuggestionList list = f_suggestion_list(out_suggestions, capacity);
   uint32                index;
   uint32                other;
 
@@ -510,7 +529,7 @@ FaustusFault faustus_suggestion_shortfalls(const FaustusSuggestionBooks *books, 
 
   *out_count = list.count;
 
-  return list.count > capacity ? FF_CAPACITY : FF_NONE;
+  return f_suggestion_done(&list, FF_NONE);
 }
 
 /* The rate a debt's terms in force on a day ask; of the first terms before any. */
@@ -579,7 +598,7 @@ static FaustusFault f_suggestion_saved(const FaustusDebtOwed *debt, FaustusAmoun
 FaustusFault faustus_suggestion_debts(const FaustusSuggestionDebt *debts, uint32 debt_count, const FaustusBalances *balances,
                                       FaustusCurrency currency, FaustusDay today, FaustusSuggestion *out_suggestions, uint32 capacity,
                                       uint32 *out_count) {
-  FaustusSuggestionList         list  = {out_suggestions, capacity, 0u};
+  FaustusSuggestionList         list  = f_suggestion_list(out_suggestions, capacity);
   FaustusFault                  fault = FF_NONE;
   const FaustusSuggestionDebt **order;
   NexusDataArena                arena;
@@ -652,7 +671,7 @@ FaustusFault faustus_suggestion_debts(const FaustusSuggestionDebt *debts, uint32
   nexus_data_arena_release(&arena);
   *out_count = list.count;
 
-  return fault != FF_NONE ? fault : list.count > capacity ? FF_CAPACITY : FF_NONE;
+  return f_suggestion_done(&list, fault);
 }
 
 /* How many payments make a spotted schedule. */
@@ -708,7 +727,11 @@ static FaustusAmount f_suggestion_middle(FaustusAmount first, FaustusAmount seco
   FaustusAmount low  = first < second ? first : second;
   FaustusAmount high = first < second ? second : first;
 
-  return third < low ? low : third > high ? high : third;
+  if (third < low) {
+    return low;
+  }
+
+  return third > high ? high : third;
 }
 
 /* The schedule three payments make, the oldest first; FALSE when they make none. */
