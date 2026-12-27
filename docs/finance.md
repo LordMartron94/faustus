@@ -1,14 +1,13 @@
 # Finance rules: how a caller uses them
 
-This is the usage-first design of Faustus's finance API. The declarations are in
+How a caller uses Faustus's finance API. The declarations are in
 [faustus.h](../faustus.h). The caller in every example is the Sovereign finance
 module, which adapts Faustus to the Sovereign host: it keeps the records, takes
 the operations and draws the screens.
 
-The ledger is designed in full. Periods, the waterfall, schedules, wealth, debts,
-runway and suggestions are outlined: their signatures say what each takes and
-returns, and the change that builds one may add fields to its structs. None of
-them may need a new field on a transaction or a line.
+The ledger is shown in full below. The later parts are shown in outline, and
+`faustus.h` says what each function takes and returns. All of them are built. A
+rule of theirs never needs a field of its own on a transaction or a line.
 
 ## Who owns what
 
@@ -401,6 +400,7 @@ To be agreed with Mr. Hoorn. Owed EUR 1,000.00 on 1 January 2026.
 | 12% paused until 1 March, then 6%, 2,000.00 | repaid 1 March, 19.40 interest (59 days at 12%) |
 | 12%, 5.00 a month | never repaid |
 | 0%, finish by 30 April, payments on the 15th | 250.00 a payment |
+
 - **Runway:** `faustus_runway_project` over a scenario the module fills: the
   money to live on, spending per virtual account and budget period, the
   schedules to count, debts with their terms, single amounts and the choices
