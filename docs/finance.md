@@ -207,9 +207,12 @@ faustus_waterfall_divide(&current_rules, &figures, before);
 faustus_waterfall_divide(&changed_rules, &figures, after);
 ```
 
-The budget preview shows `before` beside `after`. A draft is the module's list of
-changes laid over a copy of the rules; `faustus_waterfall_rules_check` marks what
-no longer fits. A change of start day is previewed with
+The budget preview shows `before` beside `after`. A draft is a list of
+`FaustusDraftEdit`, each one rule as it was and as the draft wants it, which the
+module keeps. `faustus_draft_lay` lays only what each edit changed over the rules
+as they are, gives the edits that fit as rule changes, in an order in which they
+can be made one by one, and marks the rest. `faustus_draft_forecast` looks ahead
+under those changes and the draft's assumptions. A change of start day is previewed with
 `faustus_period_containing` on the longer list of period rules. A debt "what if"
 is `faustus_debt_project` with extra payments that are not saved.
 

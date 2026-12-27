@@ -155,6 +155,9 @@ typedef enum FaustusFault {
   FF_DEBT_OVERPAID,  /* more paid than is owed */
   FF_DEBT_UNPAYABLE, /* no payment finishes the debt by that day */
 
+  FF_DRAFT_GONE,  /* a draft changes a rule that is not there any more */
+  FF_DRAFT_THERE, /* a draft adds a rule that is there already */
+
   FF_COUNT
 } FaustusFault;
 
@@ -2187,6 +2190,146 @@ Summary: the Buffer's suggested size: a month of average net income, or the wors
   twelve months of unexpected payments when more. 0 with no income.
 */
 extern FaustusAmount faustus_suggestion_buffer_size(FaustusAmount monthly_income, FaustusAmount worst_year_unexpected);
+
+/* ---------------------------------------------------------------------------- */
+/* DRAFTS                                                                        */
+/* ---------------------------------------------------------------------------- */
+
+/*
+Summary: one rule a draft changes. A draft keeps only these, and is laid over
+  the rules as they are when it is looked at.
+Fields:
+  before  the rule as it was when the draft changed it; not there: the draft adds it
+  after   as the draft wants it; not there: the draft removes it
+*/
+typedef struct FaustusDraftEdit {
+  FaustusRuleState before;
+  FaustusRuleState after;
+  FaustusRuleKind  kind;
+} FaustusDraftEdit;
+
+/*
+Summary: faustus_draft_lay lays a draft's edits over the rules of the period it
+  would apply from, and says which no longer fit.
+Description:
+  Only what an edit changed is laid: each value of `after` that differs from
+  `before`, over the rule as it is then. An edit does not fit when its rule is
+  gone, when the rule it adds is there already, or when the rules would not pass
+  faustus_waterfall_rules_check with it, in that period or one a change still to
+  come begins. Edits that only fit together do.
+Params:
+  now         the current rules
+  changes     the stored rule changes, as faustus_rules_at takes them
+  from        the first day of the first period the draft would hold for
+  out_laid    out, room for edit_count: the edits that fit as changes from `from`,
+              still to come, in an order in which they can be made one by one
+  out_edits   out, room for edit_count: the edit each of out_laid was made of
+  out_faults  out, room for edit_count: FF_NONE, or why the edit does not fit
+*/
+extern void faustus_draft_lay(NexusDataArena *arena, const FaustusRules *now, const FaustusRuleChange *changes, uint32 change_count,
+                              const FaustusChart *chart, FaustusDay from, const FaustusDraftEdit *edits, uint32 edit_count,
+                              FaustusRuleChange *out_laid, uint32 *out_edits, uint32 *out_count, FaustusFault *out_faults);
+
+/* Summary: another amount a draft assumes for a schedule; 0: as if it had ended. */
+typedef struct FaustusDraftSchedule {
+  NexusUUID     schedule;
+  FaustusAmount amount;
+} FaustusDraftSchedule;
+
+/*
+Summary: a debt as a draft looks ahead at it.
+Fields:
+  terms          of this debt
+  owed           what is owed today; 0 or less: repaid, nothing is projected
+  planned        what the owner means to pay on top with each required payment: it
+                 moves the debt-free date and takes no money in the forecast
+  each           assumed on top of each required payment, in place of `planned`;
+                 0: none
+  once           assumed once, tomorrow; 0: none
+  extra_account  the virtual account assumed extras come from; nil: that of the
+                 required payment
+*/
+typedef struct FaustusDraftDebt {
+  const FaustusDebtTerms *terms;
+  uint32                  term_count;
+  NexusUUID               debt;
+  NexusUUID               extra_account;
+
+  FaustusAmount   owed;
+  FaustusAmount   planned;
+  FaustusAmount   each;
+  FaustusAmount   once;
+  FaustusCurrency currency;
+} FaustusDraftDebt;
+
+/* Summary: the books a draft is looked at over. */
+typedef struct FaustusDraftBooks {
+  const FaustusRules         *rules; /* the current ones */
+  const FaustusPeriodFigures *now;   /* the running period's */
+  const FaustusCommitment    *commitments;
+  const FaustusPayment       *payments;
+  uint32                      commitment_count;
+  uint32                      payment_count;
+  FaustusDay                  today;
+} FaustusDraftBooks;
+
+/*
+Summary: what a look ahead assumes.
+Fields:
+  changes  the stored rule changes, with those of faustus_draft_lay after them
+  income   what every period receives, when income_typed
+*/
+typedef struct FaustusDraftCase {
+  const FaustusRuleChange    *changes;
+  const FaustusDraftSchedule *schedules;
+  const FaustusDraftDebt     *debts;
+  uint32                      change_count;
+  uint32                      schedule_count;
+  uint32                      debt_count;
+  FaustusAmount               income;
+  boolean                     income_typed;
+} FaustusDraftCase;
+
+#define FAUSTUS_DRAFT_NEVER UINT32_MAX_VAL
+
+/* reached: the first period at whose end the account holds the target; FAUSTUS_DRAFT_NEVER: none shown. */
+typedef struct FaustusDraftTarget {
+  FaustusTarget target;
+  uint32        reached;
+} FaustusDraftTarget;
+
+/*
+Summary: what a look ahead shows. The arrays are in the arena given.
+Fields:
+  rows             as faustus_waterfall_forecast gives them
+  incomes          what each period divides, periods + 1 of them
+  debts            when each debt of the case is repaid, in its order
+  targets          those of the last period's rules
+  income_expected  the incomes come from the schedules; else they are typed, or,
+                   with no income schedule, what this period received
+*/
+typedef struct FaustusDraftView {
+  const FaustusForecast    *rows;
+  const FaustusAmount      *incomes;
+  const FaustusDebtOutlook *debts;
+  const FaustusDraftTarget *targets;
+  uint32                    row_count;
+  uint32                    target_count;
+  boolean                   income_expected;
+} FaustusDraftView;
+
+/*
+Summary: faustus_draft_forecast looks ahead under a draft's rules and assumptions.
+Description:
+  faustus_waterfall_forecast, with the assumptions in place: assumed schedule
+  amounts; unless an income is typed, the expected income of the income schedules
+  that go to Unassigned; a debt's required payments ending once it is repaid, and
+  the assumed extra payments taken from their virtual account.
+Params: periods  how many coming periods follow the running one
+Returns: what faustus_waterfall_forecast, the schedules or the projection say.
+*/
+extern FaustusFault faustus_draft_forecast(NexusDataArena *arena, const FaustusDraftBooks *books, const FaustusDraftCase *tried, uint32 periods,
+                                           FaustusDraftView *out_view);
 
 /* ---------------------------------------------------------------------------- */
 /* REPORTS                                                                       */
