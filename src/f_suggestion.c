@@ -868,3 +868,54 @@ boolean faustus_suggestion_estimate(const FaustusSchedule *schedule, const Faust
 
   return TRUE;
 }
+
+/* The fixed bucket without an own period that feeds the account; NULL when there is none. */
+static const FaustusBucket *f_suggestion_bucket(const FaustusRules *rules, NexusUUID virtual_account) {
+  uint32 index;
+
+  for (index = 0u; index < rules->bucket_count; index++) {
+    const FaustusBucket *bucket = &rules->buckets[index];
+
+    if (bucket->kind == FBK_FIXED && bucket->own_period.every == 0u && nexus_uint128_compare(bucket->virtual_account, virtual_account)) {
+      return bucket;
+    }
+  }
+
+  return NULL;
+}
+
+uint32 faustus_suggestion_buckets(const FaustusRules *rules, const FaustusSuggestion *suggestion,
+                                  FaustusBucket out_buckets[FAUSTUS_SUGGESTION_BUCKETS]) {
+  const FaustusBucket *raised  = f_suggestion_bucket(rules, suggestion->subject);
+  const FaustusBucket *lowered = f_suggestion_bucket(rules, suggestion->other);
+  const FaustusLayer  *last    = NULL;
+  uint32               index;
+
+  if (raised != NULL) {
+    out_buckets[0] = *raised;
+    out_buckets[0].amount += suggestion->amount;
+  } else {
+    for (index = 0u; index < rules->layer_count; index++) {
+      last = last == NULL || rules->layers[index].rank > last->rank ? &rules->layers[index] : last;
+    }
+
+    if (last == NULL) {
+      return 0u;
+    }
+
+    nexus_memory_object_clear(out_buckets[0]);
+    out_buckets[0].layer           = last->id;
+    out_buckets[0].virtual_account = suggestion->subject;
+    out_buckets[0].kind            = FBK_FIXED;
+    out_buckets[0].amount          = suggestion->amount;
+  }
+
+  if (lowered == NULL || nexus_identity_uuid_is_nil(suggestion->other)) {
+    return 1u;
+  }
+
+  out_buckets[1]        = *lowered;
+  out_buckets[1].amount = lowered->amount > suggestion->amount ? lowered->amount - suggestion->amount : 0;
+
+  return FAUSTUS_SUGGESTION_BUCKETS;
+}

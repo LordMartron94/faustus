@@ -2334,6 +2334,21 @@ static NEXUS_MAYBE_UNUSED boolean faustus_suggestion_buffer_target(FaustusAmount
   return suggested > 0 && target < suggested;
 }
 
+/* The buckets a suggestion's draft changes. */
+#define FAUSTUS_SUGGESTION_BUCKETS 2u
+
+/*
+Summary: the fixed amounts a draft changes for a repeated move or a shortfall.
+Description:
+  The fixed bucket without an own period that feeds `subject` asks `amount`
+  more; without one, a new bucket (id nil) in the last layer. Then the one that
+  feeds `other`, when there is one, asks `amount` less, not below zero.
+Returns: how many buckets out_buckets holds; 0 when the rules have no layer to
+  add one to.
+*/
+extern uint32 faustus_suggestion_buckets(const FaustusRules *rules, const FaustusSuggestion *suggestion,
+                                         FaustusBucket out_buckets[FAUSTUS_SUGGESTION_BUCKETS]);
+
 /*
 Summary: the Buffer's suggested size: a month of average net income, or the worst
   twelve months of unexpected payments when more. 0 with no income.

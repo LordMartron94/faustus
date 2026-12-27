@@ -494,6 +494,45 @@ static void f_test_estimate(void) {
   F_CHECK(!faustus_suggestion_estimate(&schedule, settled, 4u, &amount));
 }
 
+static void f_test_buckets(void) {
+  FaustusBucket     changed[FAUSTUS_SUGGESTION_BUCKETS];
+  FaustusLayer      layers[2];
+  FaustusSuggestion suggestion;
+  NexusDataArena    arena;
+  FBudget           budget;
+
+  nexus_data_arena_initialize(&arena);
+  f_budget(&arena, &budget);
+  layers[0].id             = f_id(70u);
+  layers[0].rank           = 2u;
+  layers[1].id             = f_id(71u);
+  layers[1].rank           = 1u;
+  budget.rules.layers      = layers;
+  budget.rules.layer_count = 2u;
+  budget.buckets[0].amount = 3000;
+  budget.buckets[2].amount = 10000;
+  nexus_memory_object_clear(suggestion);
+  suggestion.subject = f_id(F_GROCERIES);
+  suggestion.other   = f_id(F_FUN);
+  suggestion.amount  = 5000;
+
+  /* The fixed bucket of the one is raised, the other's lowered, not below zero. */
+  F_CHECK(faustus_suggestion_buckets(&budget.rules, &suggestion, changed) == 2u);
+  F_CHECK(nexus_uint128_compare(changed[0].id, budget.buckets[2].id) && changed[0].amount == 15000);
+  F_CHECK(nexus_uint128_compare(changed[1].id, budget.buckets[0].id) && changed[1].amount == 0);
+
+  /* Without one, a new fixed bucket in the last layer. */
+  suggestion.subject = f_id(F_CAR);
+  suggestion.other   = nexus_identity_uuid_nil();
+  F_CHECK(faustus_suggestion_buckets(&budget.rules, &suggestion, changed) == 1u);
+  F_CHECK(nexus_identity_uuid_is_nil(changed[0].id) && changed[0].kind == FBK_FIXED && changed[0].amount == 5000);
+  F_CHECK(nexus_uint128_compare(changed[0].layer, layers[0].id) && nexus_uint128_compare(changed[0].virtual_account, f_id(F_CAR)));
+
+  budget.rules.layer_count = 0u;
+  F_CHECK(faustus_suggestion_buckets(&budget.rules, &suggestion, changed) == 0u);
+  nexus_data_arena_release(&arena);
+}
+
 int main(void) {
   f_test_overspent();
   f_test_idle();
@@ -502,6 +541,7 @@ int main(void) {
   f_test_debts();
   f_test_spotted();
   f_test_estimate();
+  f_test_buckets();
 
   return 0;
 }
