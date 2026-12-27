@@ -48,3 +48,33 @@ extern boolean f_period_number(const FaustusRhythm *rhythm, FaustusDay day, int6
 
 /* Summary: the decimals of a currency; FALSE for one Faustus does not know. */
 extern boolean f_money_digits_find(FaustusCurrency currency, uint32 *out_digits);
+
+/* An amount of a day: income, or a payment marked unexpected, with the virtual account that paid it. */
+typedef struct FaustusHistoryEntry {
+  NexusUUID     id;
+  NexusUUID     virtual_account;
+  FaustusAmount amount;
+  FaustusDay    day;
+} FaustusHistoryEntry;
+
+/* A move of the owner's own between two virtual accounts. */
+typedef struct FaustusHistoryMove {
+  NexusUUID     from;
+  NexusUUID     into;
+  FaustusAmount amount;
+  FaustusDay    day;
+} FaustusHistoryMove;
+
+struct FaustusHistory {
+  const FaustusChart      *chart;
+  const FaustusPeriodRule *rules;
+  NexusDataList           *income;
+  NexusDataList           *unexpected;
+  NexusDataList           *refunds; /* by the ID of the purchase */
+  NexusDataList           *moves;
+
+  uint64          amounts; /* the sizes of everything kept: while they fit 64 bits, every sum does */
+  uint32          rule_count;
+  FaustusCurrency currency;
+  FaustusDay      today;
+};

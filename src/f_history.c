@@ -11,26 +11,6 @@ unexpected.
 #define FAUSTUS_HISTORY_CAPACITY 64u
 #define FAUSTUS_HISTORY_MONTHS   12
 
-/* An amount of a day: income, or a payment marked unexpected. */
-typedef struct FaustusHistoryEntry {
-  NexusUUID     id;
-  FaustusAmount amount;
-  FaustusDay    day;
-} FaustusHistoryEntry;
-
-struct FaustusHistory {
-  const FaustusChart      *chart;
-  const FaustusPeriodRule *rules;
-  NexusDataList           *income;
-  NexusDataList           *unexpected;
-  NexusDataList           *refunds; /* by the ID of the purchase */
-
-  uint64          amounts; /* the sizes of everything kept: while they fit 64 bits, every sum does */
-  uint32          rule_count;
-  FaustusCurrency currency;
-  FaustusDay      today;
-};
-
 FaustusHistory *faustus_history_create(NexusDataArena *arena, const FaustusChart *chart, const FaustusPeriodRule *rules, uint32 rule_count,
                                        FaustusCurrency currency, FaustusDay today) {
   FaustusHistory *history = (FaustusHistory *)nexus_data_arena_allocate(arena, NEXUS_SIZEOF(*history));
@@ -44,8 +24,59 @@ FaustusHistory *faustus_history_create(NexusDataArena *arena, const FaustusChart
   history->income     = nexus_data_list_create_in_arena(arena, NEXUS_SIZEOF(FaustusHistoryEntry), FAUSTUS_HISTORY_CAPACITY);
   history->unexpected = nexus_data_list_create_in_arena(arena, NEXUS_SIZEOF(FaustusHistoryEntry), FAUSTUS_HISTORY_CAPACITY);
   history->refunds    = nexus_data_list_create_in_arena(arena, NEXUS_SIZEOF(FaustusHistoryEntry), FAUSTUS_HISTORY_CAPACITY);
+  history->moves      = nexus_data_list_create_in_arena(arena, NEXUS_SIZEOF(FaustusHistoryMove), FAUSTUS_HISTORY_CAPACITY);
 
   return history;
+}
+
+/* Counts an amount above zero among the history's; FALSE when the sizes no longer fit. */
+static boolean f_history_amount_count(FaustusHistory *history, FaustusAmount amount) {
+  if ((uint64)amount > (uint64)INT64_MAX_VAL - history->amounts) {
+    return FALSE;
+  }
+
+  history->amounts += (uint64)amount;
+
+  return TRUE;
+}
+
+/* A move: what each virtual account it takes from lost, and where it went. */
+static FaustusFault f_history_move_add(FaustusHistory *history, const FaustusTransaction *transaction) {
+  FaustusHistoryMove move;
+  uint64             moved = 0u;
+  uint32             index;
+
+  nexus_memory_object_clear(move);
+  move.day = transaction->day;
+
+  for (index = 0u; index < transaction->line_count; index++) {
+    const FaustusLine *line = &transaction->lines[index];
+
+    if (line->account_kind != FAK_MONEY || line->currency != history->currency) {
+      continue;
+    }
+
+    if (line->amount > 0) {
+      move.into = line->virtual_account;
+      moved += (uint64)line->amount;
+    } else {
+      move.from = line->virtual_account;
+    }
+  }
+
+  move.amount = (FaustusAmount)moved;
+
+  if (move.amount <= 0 || nexus_uint128_compare(move.from, move.into)) {
+    return FF_NONE;
+  }
+
+  if (!f_history_amount_count(history, move.amount)) {
+    return FF_OVERFLOW;
+  }
+
+  (void)nexus_data_list_append(history->moves, &move);
+
+  return FF_NONE;
 }
 
 FaustusFault faustus_history_add(FaustusHistory *history, const FaustusTransaction *transaction) {
@@ -53,12 +84,18 @@ FaustusFault faustus_history_add(FaustusHistory *history, const FaustusTransacti
   NexusDataList      *list    = NULL;
   boolean             arrived = TRUE;
   uint64              spent   = 0u; /* of the outside lines; wraps, as the ledger's sums */
-  uint64              size;
   uint32              index;
 
   if ((transaction->flags & FAUSTUS_TRANSACTION_VOID) != 0u) {
     return FF_NONE;
   }
+
+  if ((transaction->flags & (uint32)(FAUSTUS_TRANSACTION_DIVISION | FAUSTUS_TRANSACTION_RETURN)) == 0u &&
+      faustus_ledger_transaction_kind(history->chart, transaction) == FTK_MOVE) {
+    return f_history_move_add(history, transaction);
+  }
+
+  nexus_memory_object_clear(entry);
 
   for (index = 0u; index < transaction->line_count; index++) {
     const FaustusLine *line = &transaction->lines[index];
@@ -67,6 +104,10 @@ FaustusFault faustus_history_add(FaustusHistory *history, const FaustusTransacti
       spent += (uint64)line->amount;
     } else if (line->account_kind == FAK_MONEY) {
       arrived = arrived && line->moved != FAUSTUS_DAY_NONE;
+
+      if (line->amount < 0 && line->currency == history->currency) {
+        entry.virtual_account = line->virtual_account;
+      }
     }
   }
 
@@ -90,13 +131,10 @@ FaustusFault faustus_history_add(FaustusHistory *history, const FaustusTransacti
     return FF_NONE;
   }
 
-  size = (uint64)entry.amount;
-
-  if (size > (uint64)INT64_MAX_VAL - history->amounts) {
+  if (!f_history_amount_count(history, entry.amount)) {
     return FF_OVERFLOW;
   }
 
-  history->amounts += size;
   (void)nexus_data_list_append(list, &entry);
 
   return FF_NONE;

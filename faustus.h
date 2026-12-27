@@ -2132,30 +2132,68 @@ Summary: one suggestion's figures.
 Fields:
   subject  what it is about: a virtual account, schedule, party or debt
   other    the other side, or nil; a move is of `amount` from other to subject
-  state    changes when something new happens; a dismissed suggestion stays
-           hidden while it is the same
+  amount   what it offers
+  gain     what acting saves; only a debt's interest, else 0
+  state    changes when something new happens (faustus_suggestion_state); a
+           dismissed suggestion stays hidden while it is the same
 */
 typedef struct FaustusSuggestion {
   NexusUUID             subject;
   NexusUUID             other;
   FaustusAmount         amount;
+  FaustusAmount         gain;
   uint64                state;
   FaustusSuggestionKind kind;
 } FaustusSuggestion;
 
+/* Summary: the state of a suggestion that rests on these two figures. */
+static NEXUS_MAYBE_UNUSED uint64 faustus_suggestion_state(int64 first, int64 second) {
+  int64 figures[2];
+
+  figures[0] = first;
+  figures[1] = second;
+
+  return nexus_hash_fnv1a64(figures, NEXUS_SIZEOF(figures));
+}
+
 /*
-Summary: the moves that cover overspent virtual accounts, or place idle money.
-Description:
-  Overspent: from Unassigned, then returning accounts, then others without a
-  target; never bill or dated-target money, and the Buffer only when
-  `unexpected`. Idle: overspent accounts, late bills and dated targets, then
-  the Buffer up to its target, else the amount alone.
-Params:
-  figures     the running period's, with its bills
-  unexpected  the overspending is from purchases marked unexpected
+Summary: what the suggestions about virtual accounts look at.
+Fields:
+  chart        its virtual accounts
+  figures      the running period's, with its bills
+  commitments  the schedules, for what is overdue and whose money bills take
+  unexpected   per virtual account, what purchases marked unexpected took from
+               it in the running period
+  buffer       the virtual account for unexpected payments; nil for none
 */
-extern FaustusFault faustus_suggestion_moves(const FaustusRules *rules, const FaustusBalances *balances, const FaustusPeriodFigures *figures,
-                                             NexusUUID buffer, boolean unexpected, FaustusSuggestion *out_suggestions, uint32 capacity,
+typedef struct FaustusSuggestionBooks {
+  const FaustusChart         *chart;
+  const FaustusRules         *rules;
+  const FaustusBalances      *balances;
+  const FaustusPeriodFigures *figures;
+  const FaustusCommitment    *commitments;
+  const FaustusSpending      *unexpected;
+
+  uint32     commitment_count;
+  uint32     unexpected_count;
+  NexusUUID  buffer;
+  FaustusDay today;
+} FaustusSuggestionBooks;
+
+/*
+Summary: the moves that cover overspent virtual accounts (FSK_OVERSPENT), then
+  those that place what is left in Unassigned (FSK_IDLE_MONEY).
+Description:
+  Overspent: from Unassigned, then the Buffer as far as `unexpected` says, then
+  returning accounts, then others without a target. Money for bills or for a
+  dated target is never offered. Idle: overdue bills, then dated targets, then
+  the Buffer up to its target; with nowhere to go it is one suggestion of the
+  amount alone, subject and other nil.
+  Only the primary currency, rules->currency, counts.
+Returns: FF_NONE, what the schedules say, or FF_CAPACITY with out_count saying
+  how many there are.
+*/
+extern FaustusFault faustus_suggestion_moves(const FaustusSuggestionBooks *books, FaustusSuggestion *out_suggestions, uint32 capacity,
                                              uint32 *out_count);
 
 /*
@@ -2209,20 +2247,92 @@ Summary: what left a virtual account through a transaction that is not marked
 */
 extern FaustusAmount faustus_history_unmarked(const FaustusTransaction *transaction, NexusUUID virtual_account, FaustusCurrency currency);
 
-/* Summary: a move made in 3 of the last 4 periods, at its middle amount. */
+/*
+Summary: what purchases marked unexpected took from a virtual account since a
+  day, less what of them was refunded.
+*/
+extern FaustusAmount faustus_history_unexpected_spent(const FaustusHistory *history, NexusUUID virtual_account, FaustusDay since);
+
+/*
+Summary: the moves the owner makes again and again: between the same two virtual
+  accounts in 3 of the last 4 periods, the running one among them.
+Description:
+  A period counts with its net between the two; the waterfall's moves are not the
+  owner's. `subject` receives, `other` gives, `amount` is the middle one of the
+  periods' amounts, the mean of the two middle ones of four.
+Returns: FF_NONE, what faustus_period_containing says, or FF_CAPACITY with
+  out_count saying how many there are.
+*/
 extern FaustusFault faustus_suggestion_repeated_moves(const FaustusHistory *history, FaustusSuggestion *out_suggestions, uint32 capacity,
                                                       uint32 *out_count);
 
-/* Summary: the extra needed per period where a forecast has something missing. */
-extern FaustusFault faustus_suggestion_shortfalls(const FaustusForecast *forecast, uint32 forecast_count, FaustusSuggestion *out_suggestions,
-                                                  uint32 capacity, uint32 *out_count);
+/*
+Summary: the extra needed per period where a forecast misses a bill or a dated
+  target: the smallest amount that, added each period from the running one,
+  leaves nothing missing.
+Params:
+  books     says which virtual accounts have bills or a dated target
+  forecast  as faustus_waterfall_forecast gives it
+Returns: FF_NONE, or FF_CAPACITY with out_count saying how many there are.
+*/
+extern FaustusFault faustus_suggestion_shortfalls(const FaustusSuggestionBooks *books, const FaustusForecast *forecast, uint32 forecast_count,
+                                                  FaustusSuggestion *out_suggestions, uint32 capacity, uint32 *out_count);
 
-/* Summary: three similar payments to one party at a regular interval. */
-extern boolean faustus_suggestion_schedule(const FaustusHistory *history, uint32 *cursor, FaustusSchedule *out_schedule);
+/* Summary: one debt the owner owes, as the order of extra repayment sees it. */
+typedef struct FaustusSuggestionDebt {
+  FaustusDebtOwed owed;
+  NexusUUID       extra_account; /* the virtual account extra repayment comes from; nil for none */
+  uint32          rank;          /* place in the owner's order, from 1; 0: none */
+} FaustusSuggestionDebt;
 
-/* Summary: the new estimate when a schedule's settled amounts drift. */
+/*
+Summary: what to pay with the money that waits for extra repayment.
+Description:
+  For each extra account that holds money: what is overdue first, then the
+  debts in the owner's order when one has a place in it, else the highest rate
+  first. Each gets at most what is owed. `subject` is the debt's account, `other`
+  the virtual account, and `gain` the interest paying it now saves.
+Returns: FF_NONE, what faustus_debt_project says, or FF_CAPACITY with
+  out_count saying how many there are.
+*/
+extern FaustusFault faustus_suggestion_debts(const FaustusSuggestionDebt *debts, uint32 debt_count, const FaustusBalances *balances,
+                                             FaustusCurrency currency, FaustusDay today, FaustusSuggestion *out_suggestions, uint32 capacity,
+                                             uint32 *out_count);
+
+/*
+Summary: the next schedule that three similar payments to one party at a regular
+  interval make, one that no schedule given covers.
+Description:
+  The last three payments of a party from an account, weekly, every two weeks,
+  monthly, quarterly or yearly, each within a quarter of the middle amount, the
+  last not longer ago than one and a half intervals. The schedule starts one
+  interval after the last one, asks the middle amount and is estimated unless all
+  three are equal. Its id is nil.
+Params:
+  cursor  0 at first; keeps the place
+Returns: FALSE when there is no further one.
+*/
+extern boolean faustus_suggestion_schedule(const FaustusHistory *history, const FaustusSchedule *kept, uint32 kept_count, uint32 *cursor,
+                                           FaustusSchedule *out_schedule, FaustusDay *out_last_paid);
+
+/*
+Summary: the new estimate when a schedule's settled amounts drift: the last three
+  settled occurrences all above or all below schedule->amount, their middle one
+  at least 2 percent from it. Only for an estimated schedule.
+Params:
+  schedule  with the amount it expects now
+  settled   its occurrences, in any order
+*/
 extern boolean faustus_suggestion_estimate(const FaustusSchedule *schedule, const FaustusExpected *settled, uint32 settled_count,
                                            FaustusAmount *out_amount);
+
+/*
+Summary: whether the Buffer's target falls short of the suggested size, so that a
+  new one is suggested. Params: target  0 for none
+*/
+static NEXUS_MAYBE_UNUSED boolean faustus_suggestion_buffer_target(FaustusAmount suggested, FaustusAmount target) {
+  return suggested > 0 && target < suggested;
+}
 
 /*
 Summary: the Buffer's suggested size: a month of average net income, or the worst
