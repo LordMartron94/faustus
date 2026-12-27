@@ -426,6 +426,24 @@ totals to drill down. Comparing with the year before is a second report over
 `faustus_wealth_worth` at each period's end, and whether the budget held is
 each period's figures with `faustus_report_held`.
 
+## The Buffer
+
+Feed a `FaustusHistory` every transaction once, then ask it for the average net
+income of a month and the worst twelve months of unexpected payments:
+
+```c
+history = faustus_history_create(&arena, &chart, periods, period_count, currency, today);
+fault   = faustus_history_add(history, &entry); /* each transaction */
+fault   = faustus_history_income_monthly(history, &income);
+size    = faustus_suggestion_buffer_size(income, faustus_history_worst_unexpected(history));
+fault   = faustus_suggestion_buffer_fill(periods, period_count, today, size - held, each, &count, &by);
+```
+
+A size of 0 means nothing is suggested. `faustus_history_unmarked` gives what a
+transaction took out of the Buffer without being marked, and
+`faustus_history_mark_check` whether it may be marked. None of this changes a
+target.
+
 ## Choices made here
 
 These are settled by the design and may be overruled.
