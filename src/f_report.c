@@ -187,7 +187,7 @@ static uint32 f_report_payers(const FaustusTransaction *transaction, const Faust
 
       out_lines[count]        = line;
       out_parts[count].id     = line->virtual_account;
-      out_parts[count].weight = line->amount < 0 ? (uint64)0u - (uint64)line->amount : (uint64)line->amount;
+      out_parts[count].weight = nexus_int64_magnitude(line->amount);
       count++;
     }
 

@@ -29,8 +29,7 @@ typedef struct FaustusDebtState {
   boolean    is_runaway; /* it outgrew what can be counted: it is never repaid */
 } FaustusDebtState;
 
-/* The terms in force on a day: the latest from on or before it; before the first, the first. NULL for none. */
-static const FaustusDebtTerms *f_debt_terms_at(const FaustusDebtTerms *terms, uint32 count, FaustusDay day) {
+const FaustusDebtTerms *f_debt_terms_at(const FaustusDebtTerms *terms, uint32 count, FaustusDay day) {
   const FaustusDebtTerms *found = NULL;
   const FaustusDebtTerms *first = NULL;
   uint32                  index;
@@ -40,7 +39,7 @@ static const FaustusDebtTerms *f_debt_terms_at(const FaustusDebtTerms *terms, ui
       found = &terms[index];
     }
 
-    if (first == NULL || terms[index].from < first->from) {
+    if (first == NULL || terms[index].from <= first->from) {
       first = &terms[index];
     }
   }
@@ -566,11 +565,13 @@ FaustusFault faustus_debt_lines(const FaustusDebtEvent *event, const FaustusChar
     break;
 
   case FDV_WRITE_OFF:
-  case FDV_COUNT:
-  default:
     out_lines[0] = f_debt_line(event->debt, event->currency, -owed);
     out_lines[1] = faustus_ledger_line_other(FAK_WRITE_OFF, none, none, event->currency, owed);
     break;
+
+  case FDV_COUNT:
+  default:
+    NEXUS_PROGRAM_PANIC("faustus: not a debt event");
   }
 
   return FF_NONE;

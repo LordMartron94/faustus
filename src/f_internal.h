@@ -161,6 +161,16 @@ struct FaustusHistory {
 };
 
 /*
+Summary: the terms in force on a day: the latest from on or before it, before the
+first the first; of two from one day the later in the array. NULL for none.
+*/
+extern const FaustusDebtTerms *f_debt_terms_at(const FaustusDebtTerms *terms, uint32 count, FaustusDay day);
+
+/* Summary: the target of a virtual account, or the layer with an ID; NULL when there is none. */
+extern const FaustusTarget *f_waterfall_target_find(const FaustusRules *rules, NexusUUID virtual_account);
+extern const FaustusLayer  *f_waterfall_layer_find(const FaustusRules *rules, NexusUUID id);
+
+/*
 Summary: a debt's required payments after `today`, none on or before
   paused_until: out_payments, zeroed by the caller, gets each at its day less
   today.

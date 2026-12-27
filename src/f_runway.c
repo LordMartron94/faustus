@@ -162,11 +162,9 @@ FaustusFault faustus_runway_project(NexusDataArena *arena, const FaustusScenario
   nexus_memory_bytes_clear(flows, (uint_large)FAUSTUS_RUNWAY_DAYS * NEXUS_SIZEOF(*flows));
 
   if (scenario->target_months > 0u) {
-    if (!nexus_time_date_from_days(scenario->start, &date) || !nexus_time_date_add_months(date, scenario->target_months, &date)) {
+    if (!f_period_months_on(scenario->start, (int64)scenario->target_months, &target)) {
       return FF_OVERFLOW;
     }
-
-    target = nexus_time_date_to_days(date);
   }
 
   for (index = 0u; fault == FF_NONE && index < scenario->spending_count; index++) {
@@ -270,7 +268,6 @@ FaustusFault faustus_runway_history(const FaustusPeriodRule *rules, uint32 rule_
                                     FaustusPeriod *out_periods, uint32 capacity, uint32 *out_count) {
   FaustusPeriod current;
   FaustusPeriod period;
-  NexusDateTime date;
   FaustusDay    earliest;
   uint32        count = 0u;
   uint32        index;
@@ -288,11 +285,10 @@ FaustusFault faustus_runway_history(const FaustusPeriodRule *rules, uint32 rule_
     return fault;
   }
 
-  if (!nexus_time_date_from_days(current.first, &date) || !nexus_time_date_add_months(date, -12, &date)) {
+  if (!f_period_months_on(current.first, -12, &earliest)) {
     return FF_OVERFLOW;
   }
 
-  earliest = nexus_time_date_to_days(date);
   earliest = first_day > earliest ? first_day : earliest;
 
   for (period = current;;) {
@@ -346,7 +342,11 @@ FaustusFault faustus_runway_budgeted(const FaustusRules *rules, FaustusSpending 
       continue;
     }
 
-    /* A year's worth of an own period, spread over a year's budget periods. */
+    /*
+    A year's worth of an own period, spread over a year's budget periods and
+    rounded to the nearest: not the waterfall's amount, which rounds up and counts
+    the own periods that start within one.
+    */
     if (bucket->own_period.every > 0u) {
       NexusInt128  up   = nexus_int128_from_int64(amount);
       NexusInt128  down = nexus_int128_from_int64(f_period_units_a_year(budget->unit) * (int64)bucket->own_period.every);

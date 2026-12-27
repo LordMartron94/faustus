@@ -1939,6 +1939,7 @@ Summary: faustus_wealth_emergency gives what of a holding's value counts when
   when they would not sell.
 Description: rounded toward zero, so that it never counts more than there is.
 Params: share  at most FAUSTUS_SHARE_WHOLE
+Errors: a share of more than the whole is a programmer error (asserts).
 */
 extern FaustusAmount faustus_wealth_emergency(FaustusAmount value, uint32 share);
 
@@ -2015,7 +2016,8 @@ Description:
 Params:
   terms  of one debt, in any order; each holds from its `from` to the next
   owed   above zero
-Returns: FF_NONE or FF_OVERFLOW.
+Returns: FF_NONE; a debt that outgrows the numbers reads as never repaid.
+Errors: no terms, or nothing owed, is a programmer error (asserts).
 */
 extern FaustusFault faustus_debt_project(const FaustusDebtTerms *terms, uint32 term_count, FaustusAmount owed, FaustusDay today,
                                          const FaustusExtra *extras, uint32 extra_count, FaustusDebtOutlook *out_outlook);
@@ -2025,6 +2027,7 @@ Summary: faustus_debt_payment_by gives the smallest payment that, in place of
   every payment of the terms, repays the debt on or before `by`.
 Returns: FF_NONE, FF_OVERFLOW, or FF_DEBT_UNPAYABLE when no payment day comes
   in time.
+Errors: no terms, or nothing owed, is a programmer error (asserts).
 */
 extern FaustusFault faustus_debt_payment_by(const FaustusDebtTerms *terms, uint32 term_count, FaustusAmount owed, FaustusDay today, FaustusDay by,
                                             FaustusAmount *out_payment);
@@ -2062,6 +2065,7 @@ Description:
   overdue first, and what a repaid debt leaves of it goes to the next. A repaid
   debt's own payment is not added to the extra.
 Params: out_outlooks  out; debt_count, in the order of debts
+Errors: an order that is none of FaustusDebtOrder is a programmer error (asserts).
 */
 extern FaustusFault faustus_debt_order(const FaustusDebtOwed *debts, uint32 debt_count, FaustusDebtOrder order, FaustusAmount extra,
                                        const FaustusPeriodRule *rules, uint32 rule_count, FaustusDay today, FaustusDebtOutlook *out_outlooks);
@@ -2110,6 +2114,7 @@ Summary: faustus_debt_lines gives the ledger lines of an event. Only interest
   and fees reach the outside world: nothing else is spending or income.
 Returns: FF_NONE, FF_ACCOUNT_UNKNOWN, FF_AMOUNT_ZERO, or FF_DEBT_OVERPAID when
   the interest is more than the payment.
+Errors: an event of no FaustusDebtEventKind is a programmer error (panics).
 */
 extern FaustusFault faustus_debt_lines(const FaustusDebtEvent *event, const FaustusChart *chart, FaustusLine out_lines[FAUSTUS_DEBT_LINES],
                                        uint32 *out_count);
@@ -2233,6 +2238,7 @@ Params:
     graph, ending with the one the money runs out in
 Returns: FF_NONE, what the periods or schedules say, FF_CURRENCY_UNKNOWN for a
   missing rate, or FF_OVERFLOW.
+Errors: a scenario without budget periods is a programmer error (asserts).
 */
 extern FaustusFault faustus_runway_project(NexusDataArena *arena, const FaustusScenario *scenario, FaustusRunway *out_runway,
                                            FaustusRunwayStep *out_steps, uint32 capacity, uint32 *out_count);
@@ -2265,6 +2271,8 @@ static NEXUS_MAYBE_UNUSED FaustusAmount faustus_runway_average(FaustusAmount tot
 Summary: what each virtual account spends per budget period by the rules alone,
   for books without history: its fixed buckets, an own period's by year average.
   Other buckets save, follow income or cover bills the schedules give.
+Returns: FF_NONE, FF_CAPACITY or FF_OVERFLOW.
+Errors: rules without budget periods are a programmer error (asserts).
 */
 extern FaustusFault faustus_runway_budgeted(const FaustusRules *rules, FaustusSpending *out_spending, uint32 capacity, uint32 *out_count);
 
@@ -2505,7 +2513,8 @@ extern boolean faustus_suggestion_estimate(const FaustusSchedule *schedule, cons
 
 /*
 Summary: whether the Buffer's target falls short of the suggested size, so that a
-  new one is suggested. Params: target  0 for none
+  new one is suggested.
+Params: target  0 for none
 */
 static NEXUS_MAYBE_UNUSED boolean faustus_suggestion_buffer_target(FaustusAmount suggested, FaustusAmount target) {
   return suggested > 0 && target < suggested;
@@ -2762,6 +2771,7 @@ extern FaustusReport *faustus_report_create(NexusDataArena *arena, const Faustus
                                             const FaustusRate *rates, uint32 rate_count, FaustusCurrency currency);
 
 /*
+Summary: faustus_report_add counts a transaction into the totals.
 Returns: FF_NONE, FF_CURRENCY_UNKNOWN for a missing rate, or FF_OVERFLOW; the
   report is unchanged unless FF_NONE.
 */

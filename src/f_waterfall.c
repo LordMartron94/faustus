@@ -47,7 +47,7 @@ static int32 f_waterfall_slot_compare(const void *left, const void *right, void 
   return f_id_precedes(first->bucket, second->bucket) ? -1 : 1;
 }
 
-static const FaustusLayer *f_waterfall_layer_find(const FaustusRules *rules, NexusUUID id) {
+const FaustusLayer *f_waterfall_layer_find(const FaustusRules *rules, NexusUUID id) {
   uint32 index;
 
   for (index = 0u; index < rules->layer_count; index++) {
@@ -104,7 +104,7 @@ static FaustusFault f_waterfall_rules_fit(const FaustusRules *rules, uint32 *out
   return FF_NONE;
 }
 
-static const FaustusTarget *f_waterfall_target_find(const FaustusRules *rules, NexusUUID virtual_account) {
+const FaustusTarget *f_waterfall_target_find(const FaustusRules *rules, NexusUUID virtual_account) {
   uint32 index;
 
   for (index = 0u; index < rules->target_count; index++) {

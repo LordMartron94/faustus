@@ -85,6 +85,18 @@ static void f_debt_test_rate_change(void) {
   F_CHECK(outlook.free_on == f_day(2026, 3, 1) && outlook.interest == 1940);
 }
 
+/* Terms typed again for a day replace those of before it, for the days before the first too. */
+static void f_debt_test_typed_again(void) {
+  FaustusDebtTerms terms[2];
+  FaustusAmount    interest = 0;
+  FaustusAmount    repaid   = 0;
+
+  terms[0] = f_terms(F_DEBT, f_day(2026, 2, 1), 10000, 0u);
+  terms[1] = f_terms(F_DEBT, f_day(2026, 2, 1), 10000, F_RATE);
+  F_CHECK(faustus_debt_split(terms, 2u, 100000, f_day(2026, 1, 1), f_day(2026, 2, 1), 10000, &interest, &repaid) == FF_NONE);
+  F_CHECK(interest == 1019 && repaid == 8981);
+}
+
 static void f_debt_test_project(void) {
   FaustusDebtTerms   terms[3];
   FaustusExtra       extra = {0};
@@ -366,6 +378,7 @@ static void f_debt_test_required(void) {
 int main(void) {
   f_debt_test_split();
   f_debt_test_rate_change();
+  f_debt_test_typed_again();
   f_debt_test_project();
   f_debt_test_runaway();
   f_debt_test_with_payments();

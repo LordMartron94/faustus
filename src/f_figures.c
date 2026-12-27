@@ -164,7 +164,7 @@ FaustusFault faustus_figures_add(FaustusFigures *figures, const FaustusTransacti
   /* All of it is measured before any of it is counted, so that a refusal changes nothing. */
   for (index = 0u; index < transaction->line_count; index++) {
     FaustusAmount amount = transaction->lines[index].amount;
-    uint64        size   = amount < 0 ? (uint64)0u - (uint64)amount : (uint64)amount;
+    uint64        size   = nexus_int64_magnitude(amount);
 
     if (size > (uint64)INT64_MAX_VAL - amounts) {
       return FF_OVERFLOW;
