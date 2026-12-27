@@ -26,7 +26,7 @@ static FaustusDay f_schedule_shift(FaustusWeekendShift shift, FaustusDay due) {
   NexusWeekday  weekday;
   boolean       is_date = nexus_time_date_from_days(due, &date);
 
-  NEXUS_PROGRAM_INVARIANT_ALWAYS(is_date, "faustus: a due day outside the calendar");
+  NEXUS_PROGRAM_INVARIANT(is_date, "faustus: a due day outside the calendar");
   weekday = nexus_time_date_weekday(date);
 
   if (shift == FWS_BEFORE && weekday == NWD_SATURDAY) {
@@ -207,31 +207,19 @@ FaustusFault faustus_schedule_expected(const FaustusCommitment *commitment, Faus
   return FF_NONE;
 }
 
-static const FaustusAccount *f_schedule_account(const FaustusChart *chart, NexusUUID id) {
-  uint32 index;
-
-  for (index = 0u; index < chart->account_count; index++) {
-    if (nexus_uint128_compare(chart->accounts[index].id, id)) {
-      return &chart->accounts[index];
-    }
-  }
-
-  return NULL;
-}
-
 FaustusFault faustus_schedule_lines(const FaustusSchedule *schedule, const FaustusChart *chart, FaustusAmount amount, FaustusDay day,
                                     FaustusLine out_lines[FAUSTUS_SCHEDULE_LINES]) {
-  const FaustusAccount *account     = f_schedule_account(chart, schedule->account);
+  const FaustusAccount *account     = f_ledger_account_find(chart, schedule->account);
   const FaustusAccount *receiver    = NULL;
   boolean               is_transfer = !nexus_identity_uuid_is_nil(schedule->to_account);
   NexusUUID             none        = nexus_identity_uuid_nil();
   NexusUUID             holder;
   FaustusAmount         change;
 
-  NEXUS_PROGRAM_PRECONDITION_ALWAYS(amount > 0, "faustus: nothing is paid");
+  NEXUS_PROGRAM_PRECONDITION(amount > 0, "faustus: nothing is paid");
 
   if (is_transfer) {
-    receiver = f_schedule_account(chart, schedule->to_account);
+    receiver = f_ledger_account_find(chart, schedule->to_account);
   }
 
   if (account == NULL || (is_transfer && receiver == NULL)) {
@@ -288,7 +276,7 @@ FaustusFault faustus_schedule_settle_check(const FaustusSchedule *schedule, cons
                                            FaustusAmount linked, FaustusAmount amount) {
   FaustusAmount paid = faustus_schedule_paid(schedule, transaction);
 
-  NEXUS_PROGRAM_PRECONDITION_ALWAYS(amount > 0 && linked >= 0, "faustus: nothing is settled");
+  NEXUS_PROGRAM_PRECONDITION(amount > 0 && linked >= 0, "faustus: nothing is settled");
 
   if (faustus_schedule_lacking(expected) == 0) {
     return FF_NOT_OPEN;
@@ -319,9 +307,6 @@ boolean faustus_schedule_match(const FaustusSchedule *schedule, const FaustusExp
 
   return is_near_in_amount;
 }
-
-/* How many days a unit of a rhythm lasts at most, in the order of the units. */
-static const int64 faustus_schedule_unit_days[] = {1, 7, 31, 366, 31};
 
 /* Room past a period for the next occurrence of a schedule. */
 #define FAUSTUS_SCHEDULE_SPARE 31
@@ -399,7 +384,7 @@ FaustusFault faustus_schedule_bills(const FaustusCommitment *commitments, uint32
   uint32                     count = 0u;
   uint32                     at;
 
-  NEXUS_PROGRAM_PRECONDITION_ALWAYS(rule_count > 0u, "faustus: no period rule");
+  NEXUS_PROGRAM_PRECONDITION(rule_count > 0u, "faustus: no period rule");
   nexus_data_arena_initialize(&arena);
 
   for (at = 0u; fault == FF_NONE && at < commitment_count; at++) {
@@ -414,8 +399,7 @@ FaustusFault faustus_schedule_bills(const FaustusCommitment *commitments, uint32
     uint32     found = 0u;
     uint32     index;
 
-    if (schedule->income || !nexus_identity_uuid_is_nil(schedule->to_account) || nexus_identity_uuid_is_nil(schedule->virtual_account) ||
-        nexus_uint128_compare(schedule->virtual_account, faustus_ledger_unassigned_id())) {
+    if (!f_schedule_spends(schedule)) {
       continue;
     }
 
@@ -427,7 +411,7 @@ FaustusFault faustus_schedule_bills(const FaustusCommitment *commitments, uint32
 
     bill.virtual_account = schedule->virtual_account;
 
-    through = period.last + ((int64)schedule->rhythm.every * faustus_schedule_unit_days[schedule->rhythm.unit]) + FAUSTUS_SCHEDULE_SPARE;
+    through = period.last + ((int64)schedule->rhythm.every * f_period_unit_days(schedule->rhythm.unit)) + FAUSTUS_SCHEDULE_SPARE;
     fault   = f_schedule_expected_list(&arena, commitment, commitment->since, through, TRUE, &expected, &found);
 
     /* What was paid this period, or is due by its end. */

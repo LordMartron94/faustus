@@ -155,7 +155,7 @@ FaustusFault faustus_period_containing(const FaustusPeriodRule *rules, uint32 ru
   NexusDateTime       date;
   uint32              index;
 
-  NEXUS_PROGRAM_PRECONDITION_ALWAYS(rule_count > 0u, "faustus: no period rule");
+  NEXUS_PROGRAM_PRECONDITION(rule_count > 0u, "faustus: no period rule");
 
   for (index = 0u; index < rule_count; index++) {
     const FaustusRhythm *rhythm = &rules[index].rhythm;
@@ -202,14 +202,14 @@ uint32 faustus_period_starts(const FaustusRhythm *rhythm, FaustusPeriod stretch)
   int64      last   = 0;
   boolean    is_counted;
 
-  NEXUS_PROGRAM_PRECONDITION_ALWAYS(rhythm->unit < FRU_COUNT, "faustus: not a unit of a rhythm");
+  NEXUS_PROGRAM_PRECONDITION(rhythm->unit < FRU_COUNT, "faustus: not a unit of a rhythm");
 
   if (rhythm->every == 0u || lowest > stretch.last) {
     return 0u;
   }
 
   is_counted = f_period_number(rhythm, lowest - 1, &before) && f_period_number(rhythm, stretch.last, &last);
-  NEXUS_PROGRAM_PRECONDITION_ALWAYS(is_counted, "faustus: a stretch outside the calendar");
+  NEXUS_PROGRAM_PRECONDITION(is_counted, "faustus: a stretch outside the calendar");
 
   return (uint32)(last - before);
 }
@@ -218,16 +218,13 @@ FaustusFault faustus_period_year(const FaustusPeriodRule *rules, uint32 rule_cou
                                  uint32 *out_count) {
   FaustusPeriod period;
   FaustusFault  fault;
-  NexusDateTime date;
-  NexusDateTime after;
-  FaustusDay    end;
+  FaustusDay    end   = 0;
   uint32        count = 0u;
 
-  if (!f_period_is_date(from, &date) || !nexus_time_date_add_months(date, FAUSTUS_YEAR_MONTHS, &after)) {
+  if (!f_period_months_on(from, FAUSTUS_YEAR_MONTHS, &end)) {
     return FF_OVERFLOW;
   }
 
-  end   = nexus_time_date_to_days(after);
   fault = faustus_period_containing(rules, rule_count, from, &period);
 
   if (fault == FF_NONE && period.first < from) {
@@ -265,7 +262,7 @@ FaustusFault faustus_period_view_amount(FaustusAmount amount, const FaustusRhyth
   NexusInt128        scaled         = nexus_int128_from_int64(0);
   boolean            is_exact;
 
-  NEXUS_PROGRAM_PRECONDITION_ALWAYS(view < FV_COUNT, "faustus: not a view");
+  NEXUS_PROGRAM_PRECONDITION(view < FV_COUNT, "faustus: not a view");
 
   if (from->every == 0u || from->unit >= FRU_COUNT) {
     return FF_RHYTHM_INVALID;
@@ -273,7 +270,7 @@ FaustusFault faustus_period_view_amount(FaustusAmount amount, const FaustusRhyth
 
   /* The product of two 64-bit numbers fits 128 bits. */
   is_exact = nexus_int128_multiply(nexus_int128_from_int64(amount), nexus_int128_from_int64(units_a_year[from->unit]), &scaled);
-  NEXUS_PROGRAM_INVARIANT_ALWAYS(is_exact, "faustus: a product of 64 bits left 128");
+  NEXUS_PROGRAM_INVARIANT(is_exact, "faustus: a product of 64 bits left 128");
 
   return f_money_quotient_round(scaled, nexus_int128_from_int64((int64)from->every * views_a_year[view]), out_amount);
 }

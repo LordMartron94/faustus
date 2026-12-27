@@ -80,14 +80,10 @@ static FaustusDay f_figures_since(const FaustusFigures *figures, NexusUUID virtu
 static uint_large f_figures_account_get(FaustusFigures *figures, NexusUUID virtual_account) {
   FaustusFigureState state;
   FaustusFigure      made;
-  uint_large         index;
+  uint_large         index = f_list_find(figures->accounts, NEXUS_OFFSETOF(FaustusFigure, virtual_account), virtual_account);
 
-  for (index = 0u; index < nexus_data_list_length_get(figures->accounts); index++) {
-    const FaustusFigure *each = (const FaustusFigure *)nexus_data_list_at(figures->accounts, index);
-
-    if (nexus_uint128_compare(each->virtual_account, virtual_account)) {
-      return index;
-    }
+  if (index < nexus_data_list_length_get(figures->accounts)) {
+    return index;
   }
 
   nexus_memory_object_clear(made);
@@ -148,12 +144,12 @@ FaustusFault faustus_figures_add(FaustusFigures *figures, const FaustusTransacti
   const FaustusPeriod period      = figures->figures.period;
   NexusUUID           unassigned  = faustus_ledger_unassigned_id();
   uint32              flags       = transaction->flags;
-  FaustusDay          counted     = transaction->period != FAUSTUS_DAY_NONE ? transaction->period : transaction->day;
+  FaustusDay          counted     = faustus_transaction_counted_day(transaction);
   boolean             is_within   = counted >= period.first && counted <= period.last;
   boolean             is_held     = transaction->day <= period.last || counted <= period.last;
   boolean             is_division = (flags & FAUSTUS_TRANSACTION_DIVISION) != 0u;
   boolean             is_return   = (flags & FAUSTUS_TRANSACTION_RETURN) != 0u;
-  boolean             is_income   = (flags & FAUSTUS_TRANSACTION_DIVIDE) != 0u && !is_division && !is_return;
+  boolean             is_income   = faustus_transaction_is_divided_income(transaction);
   boolean             is_refund   = !nexus_identity_uuid_is_nil(transaction->refunds);
   boolean             is_spending = f_figures_is_spending(transaction);
   boolean             is_move     = !is_division && !is_return;

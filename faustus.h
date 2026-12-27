@@ -410,6 +410,20 @@ typedef struct FaustusTransaction {
   FaustusDay period;
 } FaustusTransaction;
 
+/* Summary: the day a transaction counts on in the budget: that of the period it was put in, or else its own. */
+static NEXUS_MAYBE_UNUSED FaustusDay faustus_transaction_counted_day(const FaustusTransaction *transaction) {
+  return transaction->period != FAUSTUS_DAY_NONE ? transaction->period : transaction->day;
+}
+
+/*
+Summary: TRUE when what the transaction brings to Unassigned is income for the
+  waterfall: it is to be divided, and is no move the waterfall itself made.
+*/
+static NEXUS_MAYBE_UNUSED boolean faustus_transaction_is_divided_income(const FaustusTransaction *transaction) {
+  return (transaction->flags & FAUSTUS_TRANSACTION_DIVIDE) != 0u &&
+         (transaction->flags & (FAUSTUS_TRANSACTION_DIVISION | FAUSTUS_TRANSACTION_RETURN)) == 0u;
+}
+
 /*
 Summary: faustus_ledger_line_money makes a line on a money account.
 Params: virtual_account  nil for an account that is not counted
@@ -1271,6 +1285,15 @@ Returns: FF_NONE, FF_OVERFLOW, or FF_CAPACITY as faustus_waterfall_difference.
 */
 extern FaustusFault faustus_waterfall_leftovers(const FaustusRules *rules, const FaustusPeriodFigures *figures, FaustusMove *out_moves,
                                                 uint32 capacity, uint32 *out_count);
+
+/*
+Summary: faustus_waterfall_returned gives what returns to Unassigned to be
+  divided: what is recorded as returned, and the leftover moves still to record.
+Params: moves  those faustus_waterfall_leftovers gave of the figures
+Returns: FF_NONE, or FF_OVERFLOW.
+*/
+extern FaustusFault faustus_waterfall_returned(const FaustusPeriodFigures *figures, const FaustusMove *moves, uint32 move_count,
+                                               FaustusAmount *out_returned);
 
 /* ---------------------------------------------------------------------------- */
 /* CLOSING A PERIOD                                                              */

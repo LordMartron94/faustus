@@ -39,7 +39,7 @@ static boolean f_closing_is_income(const FaustusTransaction *transaction) {
   NexusUUID unassigned = faustus_ledger_unassigned_id();
   uint32    index;
 
-  if ((transaction->flags & FAUSTUS_TRANSACTION_DIVIDE) == 0u) {
+  if (!faustus_transaction_is_divided_income(transaction)) {
     return FALSE;
   }
 
@@ -56,7 +56,7 @@ static boolean f_closing_is_income(const FaustusTransaction *transaction) {
 
 FaustusFault faustus_closing_route(const FaustusPeriodRule *rules, uint32 rule_count, const FaustusPeriod *closed, uint32 closed_count,
                                    const FaustusTransaction *before, FaustusTransaction *entry, FaustusDay today) {
-  FaustusDay    counted = entry->period != FAUSTUS_DAY_NONE ? entry->period : entry->day;
+  FaustusDay    counted = faustus_transaction_counted_day(entry);
   FaustusDay    kept    = FAUSTUS_DAY_NONE;
   FaustusDay    into;
   FaustusPeriod period;
@@ -67,7 +67,7 @@ FaustusFault faustus_closing_route(const FaustusPeriodRule *rules, uint32 rule_c
   }
 
   if (before != NULL && f_closing_is_income(before)) {
-    kept = before->period != FAUSTUS_DAY_NONE ? before->period : before->day;
+    kept = faustus_transaction_counted_day(before);
   }
 
   if (kept != FAUSTUS_DAY_NONE && faustus_closing_is_closed(closed, closed_count, kept)) {
@@ -87,32 +87,17 @@ FaustusFault faustus_closing_route(const FaustusPeriodRule *rules, uint32 rule_c
   return fault;
 }
 
-static int32 f_closing_adjustment_compare(const void *left, const void *right, void *user_data) {
-  const FaustusAdjustment *first  = (const FaustusAdjustment *)left;
-  const FaustusAdjustment *second = (const FaustusAdjustment *)right;
-
-  (void)user_data;
-
-  if (nexus_uint128_compare(first->virtual_account, second->virtual_account)) {
-    return 0;
-  }
-
-  return f_id_precedes(first->virtual_account, second->virtual_account) ? -1 : 1;
-}
-
 /* Adds to the account's adjustment, which starts at nothing; FALSE when it does not fit 64 bits. */
 static boolean f_closing_add(NexusDataList *adjustments, NexusUUID virtual_account, FaustusAmount amount) {
   FaustusAdjustment made;
   NexusInt128       sum;
-  uint_large        index;
+  uint_large        index = f_list_find(adjustments, NEXUS_OFFSETOF(FaustusAdjustment, virtual_account), virtual_account);
 
-  for (index = 0u; index < nexus_data_list_length_get(adjustments); index++) {
+  if (index < nexus_data_list_length_get(adjustments)) {
     FaustusAdjustment *each = (FaustusAdjustment *)nexus_data_list_at(adjustments, index);
 
-    if (nexus_uint128_compare(each->virtual_account, virtual_account)) {
-      return nexus_int128_add(nexus_int128_from_int64(each->amount), nexus_int128_from_int64(amount), &sum) &&
-             nexus_int128_to_int64(sum, &each->amount);
-    }
+    return nexus_int128_add(nexus_int128_from_int64(each->amount), nexus_int128_from_int64(amount), &sum) &&
+           nexus_int128_to_int64(sum, &each->amount);
   }
 
   made.virtual_account = virtual_account;
@@ -150,7 +135,7 @@ FaustusFault faustus_closing_adjustments(const FaustusPeriodFigures *kept, const
     NexusDataArray order =
         nexus_data_array_view_create(nexus_data_list_at(adjustments, 0u), NEXUS_SIZEOF(FaustusAdjustment), nexus_data_list_length_get(adjustments));
 
-    nexus_data_array_sort(&order, f_closing_adjustment_compare, NULL);
+    nexus_data_array_sort(&order, f_virtual_compare, NULL);
   }
 
   for (index = 0u; is_exact && index < nexus_data_list_length_get(adjustments); index++) {
