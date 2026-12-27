@@ -206,6 +206,17 @@ static void f_test_idle(void) {
   F_CHECK(nexus_uint128_compare(out[3].subject, f_id(F_BUFFER)) && out[3].amount == 50000);
   nexus_data_arena_release(&arena);
 
+  /* What the period's division still has to take from Unassigned is not idle. */
+  nexus_data_arena_initialize(&arena);
+  f_budget(&arena, &budget);
+  budget.rules.target_count = 0u;
+  f_holds(&budget, 8u, 0u, 1234);
+  budget.books.waiting = 1000;
+  F_CHECK(f_moves(&budget, out) == 1u && f_says(&out[0], FSK_IDLE_MONEY, 0u, 0u, 234));
+  budget.books.waiting = 2000;
+  F_CHECK(f_moves(&budget, out) == 0u);
+  nexus_data_arena_release(&arena);
+
   /* With nowhere for it to go, only the amount is said. */
   nexus_data_arena_initialize(&arena);
   f_budget(&arena, &budget);

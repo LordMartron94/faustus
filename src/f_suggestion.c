@@ -299,6 +299,7 @@ FaustusFault faustus_suggestion_moves(const FaustusSuggestionBooks *books, Faust
   FaustusFault              fault = FF_NONE;
   uint32                    index;
 
+  unassigned -= books->waiting > 0 ? books->waiting : 0;
   nexus_data_arena_initialize(&arena);
   accounts = f_suggestion_accounts(&arena, books);
   placed   = (FaustusAmount *)nexus_data_arena_allocate(&arena, ((uint_large)count + 1u) * NEXUS_SIZEOF(*placed));

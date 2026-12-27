@@ -2165,6 +2165,8 @@ Fields:
   unexpected   per virtual account, what purchases marked unexpected took from
                it in the running period
   buffer       the virtual account for unexpected payments; nil for none
+  waiting      what the period's division has still to take from Unassigned,
+               which is not offered
 */
 typedef struct FaustusSuggestionBooks {
   const FaustusChart         *chart;
@@ -2174,10 +2176,11 @@ typedef struct FaustusSuggestionBooks {
   const FaustusCommitment    *commitments;
   const FaustusSpending      *unexpected;
 
-  uint32     commitment_count;
-  uint32     unexpected_count;
-  NexusUUID  buffer;
-  FaustusDay today;
+  uint32        commitment_count;
+  uint32        unexpected_count;
+  NexusUUID     buffer;
+  FaustusDay    today;
+  FaustusAmount waiting;
 } FaustusSuggestionBooks;
 
 /*
