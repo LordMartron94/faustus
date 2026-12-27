@@ -211,7 +211,11 @@ static int32 f_statement_entry_compare(const void *left, const void *right, void
     return first->day < second->day ? -1 : 1;
   }
 
-  return first->transaction < second->transaction ? -1 : first->transaction > second->transaction ? 1 : 0;
+  if (first->transaction == second->transaction) {
+    return 0;
+  }
+
+  return first->transaction < second->transaction ? -1 : 1;
 }
 
 static void f_statement_sort(NexusDataList *entries) {
