@@ -150,6 +150,25 @@ FaustusFault faustus_money_convert(FaustusAmount amount, const FaustusRate *rate
   return f_money_quotient_round(scaled, down, out_amount);
 }
 
+FaustusFault faustus_money_convert_into(FaustusAmount amount, FaustusCurrency from, FaustusCurrency into, const FaustusRate *rates, uint32 rate_count,
+                                        FaustusAmount *out_amount) {
+  uint32 index;
+
+  if (from == into || amount == 0) {
+    *out_amount = amount;
+
+    return FF_NONE;
+  }
+
+  for (index = rate_count; index > 0u; index--) {
+    if (rates[index - 1u].from == from && rates[index - 1u].to == into) {
+      return faustus_money_convert(amount, &rates[index - 1u], out_amount);
+    }
+  }
+
+  return FF_CURRENCY_UNKNOWN;
+}
+
 /* Summary: TRUE when the part at `first` gets a unit left over before that at `second`: the larger fraction, then the smaller ID. */
 static boolean f_money_fraction_precedes(const NexusInt128 *fractions, const FaustusPart *parts, uint32 first, uint32 second) {
   int32     order = nexus_int128_compare(fractions[first], fractions[second]);

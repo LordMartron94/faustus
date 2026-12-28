@@ -241,6 +241,17 @@ Errors: a rate from or to what is not a currency is a programmer error
 */
 extern FaustusFault faustus_money_convert(FaustusAmount amount, const FaustusRate *rate, FaustusAmount *out_amount);
 
+/*
+Summary: faustus_money_convert_into gives an amount of one currency in another at
+  the rate for that pair among those given.
+Description: of two rates for the pair the later in the array counts. An amount
+  in `into` already, and 0 in any currency, need no rate.
+Returns: FF_NONE, FF_OVERFLOW, or FF_CURRENCY_UNKNOWN when no rate is for the
+  pair.
+*/
+extern FaustusFault faustus_money_convert_into(FaustusAmount amount, FaustusCurrency from, FaustusCurrency into, const FaustusRate *rates,
+                                               uint32 rate_count, FaustusAmount *out_amount);
+
 /* Summary: one claim on an amount being split: its weight, and the ID that breaks ties. */
 typedef struct FaustusPart {
   NexusUUID id;

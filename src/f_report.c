@@ -134,25 +134,6 @@ static uint32 f_report_period_find(const FaustusReport *report, FaustusDay day) 
   return index;
 }
 
-/* A line's amount in the report's currency. */
-static FaustusFault f_report_convert(const FaustusReport *report, const FaustusLine *line, FaustusAmount *out_amount) {
-  uint32 index;
-
-  if (line->currency == report->currency) {
-    *out_amount = line->amount;
-
-    return FF_NONE;
-  }
-
-  for (index = report->rate_count; index > 0u; index--) {
-    if (report->rates[index - 1u].from == line->currency) {
-      return faustus_money_convert(line->amount, &report->rates[index - 1u], out_amount);
-    }
-  }
-
-  return FF_CURRENCY_UNKNOWN;
-}
-
 /* TRUE when money in or out under the line's category is income. */
 static boolean f_report_is_income(const FaustusReport *report, const FaustusTransaction *transaction, const FaustusLine *line) {
   uint32 index;
@@ -226,7 +207,7 @@ FaustusFault faustus_report_add(FaustusReport *report, const FaustusTransaction 
       continue;
     }
 
-    fault = f_report_convert(report, line, &converted[index]);
+    fault = faustus_money_convert_into(line->amount, line->currency, report->currency, report->rates, report->rate_count, &converted[index]);
 
     if (fault != FF_NONE) {
       return fault;

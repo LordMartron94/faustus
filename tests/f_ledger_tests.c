@@ -411,6 +411,7 @@ static FaustusRate f_rate(const FBooks *books, int64 value) {
 
 static void f_conversion_check(void) {
   FBooks        books;
+  FaustusRate   rates[3];
   FaustusRate   rate;
   FaustusAmount amount = 7;
 
@@ -439,6 +440,18 @@ static void f_conversion_check(void) {
   /* An answer past 64 bits is refused and nothing is written. */
   rate = f_rate(&books, 200000000);
   F_CHECK(faustus_money_convert(INT64_MAX_VAL, &rate, &amount) == FF_OVERFLOW && amount == 1000);
+
+  /* By pair among several: the later of two counts, and another pair's is passed over. */
+  rates[0]    = f_rate(&books, 90000000);
+  rates[1]    = f_rate(&books, 92000000);
+  rates[2]    = f_rate(&books, 50000000);
+  rates[2].to = rates[2].from;
+  F_CHECK(faustus_money_convert_into(10000, rates[0].from, books.euro, rates, 3u, &amount) == FF_NONE && amount == 9200);
+  F_CHECK(faustus_money_convert_into(10000, books.euro, rates[0].from, rates, 3u, &amount) == FF_CURRENCY_UNKNOWN && amount == 9200);
+
+  /* What is there already, and nothing, need no rate. */
+  F_CHECK(faustus_money_convert_into(7, books.euro, books.euro, NULL, 0u, &amount) == FF_NONE && amount == 7);
+  F_CHECK(faustus_money_convert_into(0, books.euro, rates[0].from, NULL, 0u, &amount) == FF_NONE && amount == 0);
 }
 
 static void f_faults_check(void) {

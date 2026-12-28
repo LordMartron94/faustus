@@ -19,26 +19,6 @@ static FaustusFault f_runway_add(FaustusAmount *sum, FaustusAmount amount) {
   return nexus_int64_add(*sum, amount, sum) ? FF_NONE : FF_OVERFLOW;
 }
 
-/* An amount of a currency in the scenario's. */
-static FaustusFault f_runway_convert(const FaustusScenario *scenario, FaustusCurrency currency, FaustusAmount amount, FaustusAmount *out_amount) {
-  const FaustusRate *found = NULL;
-  uint32             index;
-
-  if (currency == scenario->currency) {
-    *out_amount = amount;
-
-    return FF_NONE;
-  }
-
-  for (index = 0u; index < scenario->rate_count; index++) {
-    if (scenario->rates[index].from == currency && scenario->rates[index].to == scenario->currency) {
-      found = &scenario->rates[index];
-    }
-  }
-
-  return found == NULL ? FF_CURRENCY_UNKNOWN : faustus_money_convert(amount, found, out_amount);
-}
-
 static const FaustusRunwayChoice *f_runway_choice_find(const FaustusScenario *scenario, NexusUUID subject) {
   uint32 index;
 
@@ -88,7 +68,7 @@ static FaustusFault f_runway_commitment_add(NexusDataArena *arena, const Faustus
       continue;
     }
 
-    fault = f_runway_convert(scenario, schedule->currency, amount, &amount);
+    fault = faustus_money_convert_into(amount, schedule->currency, scenario->currency, scenario->rates, scenario->rate_count, &amount);
 
     if (fault == FF_NONE) {
       fault = f_runway_add(&flows[day - scenario->start], schedule->income ? amount : -amount);
@@ -116,7 +96,7 @@ static FaustusFault f_runway_debt_add(const FaustusScenario *scenario, const Fau
       continue;
     }
 
-    fault = f_runway_convert(scenario, debt->currency, payments[offset], &amount);
+    fault = faustus_money_convert_into(payments[offset], debt->currency, scenario->currency, scenario->rates, scenario->rate_count, &amount);
 
     if (fault == FF_NONE) {
       fault = f_runway_add(&flows[offset], debt->is_claim ? amount : -amount);

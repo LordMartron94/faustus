@@ -99,32 +99,11 @@ FaustusAmount faustus_wealth_emergency(FaustusAmount value, uint32 share) {
 /* Adds an amount in `from` to a sum in the currency asked for. */
 static FaustusFault f_wealth_add(FaustusAmount amount, FaustusCurrency from, FaustusCurrency into, const FaustusRate *rates, uint32 rate_count,
                                  FaustusAmount *sum) {
-  const FaustusRate *rate = NULL;
-  FaustusAmount      made = amount;
-  uint32             index;
+  FaustusAmount made  = 0;
+  FaustusFault  fault = faustus_money_convert_into(amount, from, into, rates, rate_count, &made);
 
-  if (amount == 0) {
-    return FF_NONE;
-  }
-
-  if (from != into) {
-    FaustusFault fault;
-
-    for (index = 0u; index < rate_count; index++) {
-      if (rates[index].from == from && rates[index].to == into) {
-        rate = &rates[index];
-      }
-    }
-
-    if (rate == NULL) {
-      return FF_CURRENCY_UNKNOWN;
-    }
-
-    fault = faustus_money_convert(amount, rate, &made);
-
-    if (fault != FF_NONE) {
-      return fault;
-    }
+  if (fault != FF_NONE) {
+    return fault;
   }
 
   return nexus_int64_add(*sum, made, sum) ? FF_NONE : FF_OVERFLOW;
