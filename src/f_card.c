@@ -34,6 +34,12 @@ FaustusFault faustus_card_check(const FaustusCardRule *rule, const FaustusChart 
     return fault;
   }
 
+  fault = faustus_card_closing(rule, day, &day);
+
+  if (fault != FF_NONE) {
+    return fault;
+  }
+
   if (rule->level < 0) {
     return FF_RULE_AMOUNT;
   }
@@ -77,10 +83,31 @@ FaustusFault faustus_card_day(const FaustusCardRule *rule, FaustusDay after, Fau
   return FF_NONE;
 }
 
-FaustusAmount faustus_card_owed(const FaustusCardRule *rule, const FaustusBalances *balances) {
-  FaustusAmount balance = faustus_balances_account(balances, rule->card, rule->currency);
+FaustusFault faustus_card_closing(const FaustusCardRule *rule, FaustusDay due, FaustusDay *out_day) {
+  FaustusRhythm rhythm = rule->collection;
+  NexusDateTime date;
+  int64         number = 0;
 
-  return balance < rule->level ? rule->level - balance : 0;
+  if (rule->closing == FAUSTUS_DAY_NONE || rule->level > 0) {
+    *out_day = FAUSTUS_DAY_NONE;
+
+    return FF_NONE;
+  }
+
+  rhythm.start = rule->closing;
+
+  if (rhythm.every == 0u || rhythm.unit >= FRU_COUNT || !nexus_time_date_from_days(rhythm.start, &date)) {
+    return FF_RHYTHM_INVALID;
+  }
+
+  return f_period_number(&rhythm, due - 1, &number) && f_period_occurrence(&rhythm, number, out_day) ? FF_NONE : FF_OVERFLOW;
+}
+
+FaustusAmount faustus_card_owed(const FaustusCardRule *rule, const FaustusBalances *balances, FaustusAmount collected) {
+  FaustusAmount balance = faustus_balances_account(balances, rule->card, rule->currency);
+  FaustusAmount owed    = balance < rule->level ? rule->level - balance : 0;
+
+  return owed > collected ? owed - collected : 0;
 }
 
 /* The two lines that move one virtual account's amount to the card. */

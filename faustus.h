@@ -1846,11 +1846,16 @@ Description:
 Fields:
   collection  the days it is collected, or filled, on; counted from start
   level       0: collected afterwards; else filled to this much in advance
+  closing     a day a statement closed on, the others at the collection's
+    rhythm before and after it: a collection takes what was owed at the end of
+    the last one before it. FAUSTUS_DAY_NONE: it takes what is owed when it is
+    made. Not read when the card is filled in advance.
 */
 typedef struct FaustusCardRule {
   NexusUUID       card;
   NexusUUID       paying_account;
   FaustusRhythm   collection;
+  FaustusDay      closing;
   FaustusAmount   level;
   FaustusCurrency currency;
 } FaustusCardRule;
@@ -1858,7 +1863,8 @@ typedef struct FaustusCardRule {
 /*
 Summary: faustus_card_check says whether a rule can be followed.
 Returns: FF_NONE, or a fault (Errors).
-Errors: returns FF_RHYTHM_INVALID, FF_RULE_AMOUNT for a level below zero,
+Errors: returns FF_RHYTHM_INVALID, also for a closing day outside the calendar,
+  FF_RULE_AMOUNT for a level below zero,
   FF_SAME_PLACE, FF_ACCOUNT_UNKNOWN, FF_ACCOUNT_CLOSED, FF_NOT_COUNTED or
   FF_CURRENCY_NOT_HELD.
 */
@@ -1873,11 +1879,27 @@ Errors: returns FF_RHYTHM_INVALID, or FF_OVERFLOW outside the calendar.
 extern FaustusFault faustus_card_day(const FaustusCardRule *rule, FaustusDay after, FaustusDay *out_day);
 
 /*
+Summary: faustus_card_closing gives the day the statement closed that the
+  collection due on a day takes: the last closing before it.
+Params:
+  due      a day of faustus_card_day
+  out_day  out; FAUSTUS_DAY_NONE when the rule has no statement: without a
+    closing day, or filled in advance
+Returns: FF_NONE, FF_RHYTHM_INVALID or FF_OVERFLOW outside the calendar.
+*/
+extern FaustusFault faustus_card_closing(const FaustusCardRule *rule, FaustusDay due, FaustusDay *out_day);
+
+/*
 Summary: faustus_card_owed gives what the expected transfer to the card is: what
   brings its balance up to the level, or 0 when it is there already.
-Params: balances  as of the day of the transfer; what has moved on the card counts
+Params:
+  balances   as of the day of the transfer, or of the statement's closing when
+    faustus_card_closing names an earlier one; what has moved on the card
+    counts, so money put on it after a closing is for new spending
+  collected  what collections of earlier statements have moved onto the card
+    after the balances' day, which the statement no longer holds; else 0
 */
-extern FaustusAmount faustus_card_owed(const FaustusCardRule *rule, const FaustusBalances *balances);
+extern FaustusAmount faustus_card_owed(const FaustusCardRule *rule, const FaustusBalances *balances, FaustusAmount collected);
 
 /*
 Summary: faustus_card_lines gives the lines of the transfer that pays or fills a

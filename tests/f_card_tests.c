@@ -39,6 +39,8 @@ static FaustusCardRule f_rule(FaustusAmount level) {
   rule.level            = level;
   rule.currency         = f_euro();
 
+  rule.closing = FAUSTUS_DAY_NONE;
+
   return rule;
 }
 
@@ -91,7 +93,7 @@ static void f_afterwards_test(void) {
   f_purchase(balances, 2u, 4u, 1000);
   groceries = faustus_balances_virtual(balances, f_id(3u), f_euro());
 
-  F_CHECK(faustus_card_owed(&rule, balances) == 4000);
+  F_CHECK(faustus_card_owed(&rule, balances, 0) == 4000);
   F_CHECK(faustus_card_lines(&rule, balances, 4000, f_day("2027-01-25"), lines, F_LINE_CAPACITY, &count) == FF_NONE);
   F_CHECK(count == 4u);
 
@@ -103,7 +105,7 @@ static void f_afterwards_test(void) {
   F_CHECK(faustus_balances_share(balances, f_id(1u), f_id(3u), f_euro()) == -3000);
   F_CHECK(faustus_balances_share(balances, f_id(2u), f_id(4u), f_euro()) == 0);
   F_CHECK(faustus_balances_virtual(balances, f_id(3u), f_euro()) == groceries);
-  F_CHECK(faustus_card_owed(&rule, balances) == 0);
+  F_CHECK(faustus_card_owed(&rule, balances, 0) == 0);
 
   nexus_data_arena_release(&arena);
 }
@@ -141,16 +143,16 @@ static void f_advance_test(void) {
   nexus_data_arena_initialize(&arena);
   balances = f_balances(&arena);
 
-  F_CHECK(faustus_card_owed(&rule, balances) == 10000);
+  F_CHECK(faustus_card_owed(&rule, balances, 0) == 10000);
   F_CHECK(faustus_card_lines(&rule, balances, 10000, f_day("2027-01-25"), lines, F_LINE_CAPACITY, &count) == FF_NONE && count == 2u);
   F_CHECK(nexus_uint128_compare(lines[1].virtual_account, faustus_ledger_unassigned_id()) && lines[1].amount == 10000);
 
   faustus_ledger_transaction_init(&filled, f_id(10u), f_day("2027-01-25"), lines, count);
   F_CHECK(faustus_balances_add(balances, &filled) == FF_NONE);
-  F_CHECK(faustus_card_owed(&rule, balances) == 0);
+  F_CHECK(faustus_card_owed(&rule, balances, 0) == 0);
 
   f_purchase(balances, 2u, 3u, 2500);
-  F_CHECK(faustus_card_owed(&rule, balances) == 2500);
+  F_CHECK(faustus_card_owed(&rule, balances, 0) == 2500);
   F_CHECK(faustus_card_lines(&rule, balances, 2500, f_day("2027-01-25"), lines, F_LINE_CAPACITY, &count) == FF_NONE && count == 2u);
   F_CHECK(nexus_uint128_compare(lines[1].virtual_account, f_id(3u)) && lines[1].amount == 2500);
 
@@ -206,11 +208,44 @@ static void f_limit_test(void) {
   F_CHECK(faustus_card_over(NULL, 0u, f_day("2027-02-01"), -1) == 0);
 }
 
+/* A card whose statement closes on the 10th and is collected on the 25th. */
+static void f_statement_test(void) {
+  FaustusCardRule  rule = f_rule(0);
+  NexusDataArena   arena;
+  FaustusBalances *balances;
+  FaustusDay       closing = 0;
+
+  F_CHECK(faustus_card_closing(&rule, f_day("2027-01-25"), &closing) == FF_NONE && closing == FAUSTUS_DAY_NONE);
+
+  /* One closing says them all, before and after it. */
+  rule.closing = f_day("2027-03-10");
+  F_CHECK(faustus_card_closing(&rule, f_day("2027-01-25"), &closing) == FF_NONE && closing == f_day("2027-01-10"));
+  F_CHECK(faustus_card_closing(&rule, f_day("2027-04-25"), &closing) == FF_NONE && closing == f_day("2027-04-10"));
+
+  /* A closing on the collection's own day is the next statement's. */
+  rule.closing = f_day("2027-01-25");
+  F_CHECK(faustus_card_closing(&rule, f_day("2027-02-25"), &closing) == FF_NONE && closing == f_day("2027-01-25"));
+
+  nexus_data_arena_initialize(&arena);
+  balances = f_balances(&arena);
+  f_purchase(balances, 2u, 3u, 3000);
+  F_CHECK(faustus_card_owed(&rule, balances, 0) == 3000);
+  /* What an earlier statement's collection moved after the closing is no longer owed. */
+  F_CHECK(faustus_card_owed(&rule, balances, 1000) == 2000);
+  F_CHECK(faustus_card_owed(&rule, balances, 4000) == 0);
+  nexus_data_arena_release(&arena);
+
+  /* Filled in advance, there is no statement. */
+  rule.level = 5000;
+  F_CHECK(faustus_card_closing(&rule, f_day("2027-02-25"), &closing) == FF_NONE && closing == FAUSTUS_DAY_NONE);
+}
+
 int main(void) {
   f_day_test();
   f_afterwards_test();
   f_part_test();
   f_advance_test();
+  f_statement_test();
   f_check_test();
   f_limit_test();
 
