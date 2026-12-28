@@ -147,7 +147,7 @@ static FaustusFault f_suggestion_overdue(NexusDataArena *arena, const FaustusSug
       continue;
     }
 
-    fault = f_schedule_expected_list(arena, commitment, commitment->since, books->today - 1, TRUE, &expected, &found);
+    fault = faustus_schedule_expected_list(arena, commitment, commitment->since, books->today - 1, TRUE, &expected, &found);
 
     if (fault != FF_NONE) {
       return fault;

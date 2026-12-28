@@ -350,15 +350,16 @@ static void f_schedule_bill_put(FaustusBill *out_bills, uint32 capacity, uint32 
   (*count)++;
 }
 
-FaustusFault f_schedule_expected_list(NexusDataArena *arena, const FaustusCommitment *commitment, FaustusDay from, FaustusDay through,
-                                      boolean with_overdue, FaustusExpected **out_expected, uint32 *out_count) {
+FaustusFault faustus_schedule_expected_list(NexusDataArena *arena, const FaustusCommitment *commitment, FaustusDay from, FaustusDay through,
+                                            boolean with_overdue, FaustusExpected **out_expected, uint32 *out_count) {
   FaustusExpected *list;
   FaustusFault     fault;
   uint32           found = 0u;
   uint32           index;
 
-  *out_count = 0u;
-  fault      = faustus_schedule_expected(commitment, from, through, NULL, 0u, &found);
+  *out_expected = NULL;
+  *out_count    = 0u;
+  fault         = faustus_schedule_expected(commitment, from, through, NULL, 0u, &found);
 
   if (fault != FF_CAPACITY && fault != FF_NONE) {
     return fault;
@@ -420,7 +421,7 @@ FaustusFault faustus_schedule_bills(const FaustusCommitment *commitments, uint32
     bill.virtual_account = schedule->virtual_account;
 
     through = period.last + ((int64)schedule->rhythm.every * f_period_unit_days(schedule->rhythm.unit)) + FAUSTUS_SCHEDULE_SPARE;
-    fault   = f_schedule_expected_list(&arena, commitment, commitment->since, through, TRUE, &expected, &found);
+    fault   = faustus_schedule_expected_list(&arena, commitment, commitment->since, through, TRUE, &expected, &found);
 
     /* What was paid this period, or is due by its end. */
     for (index = 0u; fault == FF_NONE && index < found; index++) {

@@ -382,7 +382,7 @@ static FaustusFault f_draft_income_expected(NexusDataArena *arena, const Faustus
         continue;
       }
 
-      fault = f_schedule_expected_list(arena, commitment, from, last, FALSE, &expected, &found);
+      fault = faustus_schedule_expected_list(arena, commitment, from, last, FALSE, &expected, &found);
 
       for (each = 0u; fault == FF_NONE && each < found; each++) {
         out_incomes[period] += faustus_schedule_lacking(&expected[each]);

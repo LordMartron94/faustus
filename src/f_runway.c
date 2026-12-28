@@ -69,7 +69,7 @@ static FaustusFault f_runway_commitment_add(NexusDataArena *arena, const Faustus
 
   /* What was expected before the schedule's days changed is still open. */
   from  = commitment->since > from ? commitment->since : from;
-  fault = f_schedule_expected_list(arena, commitment, from, end + FAUSTUS_RUNWAY_SHIFT - 1, TRUE, &expected, &count);
+  fault = faustus_schedule_expected_list(arena, commitment, from, end + FAUSTUS_RUNWAY_SHIFT - 1, TRUE, &expected, &count);
 
   for (index = 0u; fault == FF_NONE && index < count; index++) {
     FaustusExpected occurrence = expected[index];

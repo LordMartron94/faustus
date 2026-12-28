@@ -1598,6 +1598,17 @@ Errors: returns what faustus_schedule_check says, FF_OVERFLOW for a from or
 extern FaustusFault faustus_schedule_expected(const FaustusCommitment *commitment, FaustusDay from, FaustusDay through, FaustusExpected *out_expected,
                                               uint32 capacity, uint32 *out_count);
 
+/*
+Summary: faustus_schedule_expected into a list of the arena's, as long as it has to be.
+Params:
+  with_overdue  also lists the kept occurrences due before commitment->since,
+                which the schedule expected before its days changed
+  out_expected  NULL when nothing could be listed
+Returns: FF_NONE, or what faustus_schedule_expected says.
+*/
+extern FaustusFault faustus_schedule_expected_list(NexusDataArena *arena, const FaustusCommitment *commitment, FaustusDay from, FaustusDay through,
+                                                   boolean with_overdue, FaustusExpected **out_expected, uint32 *out_count);
+
 /* The lines of a schedule's payment. */
 #define FAUSTUS_SCHEDULE_LINES 2u
 

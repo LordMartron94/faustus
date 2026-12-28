@@ -98,9 +98,9 @@ static FaustusFault f_subscription_next(const FaustusCommitment *commitment, Fau
 
   start = from > rhythm->start ? from : rhythm->start;
   nexus_data_arena_initialize(&arena);
-  fault = f_schedule_expected_list(&arena, commitment, from,
-                                   start + (2 * (int64)rhythm->every * f_period_unit_days(rhythm->unit)) + FAUSTUS_SUBSCRIPTION_SPARE, FALSE,
-                                   &expected, &count);
+  fault = faustus_schedule_expected_list(&arena, commitment, from,
+                                         start + (2 * (int64)rhythm->every * f_period_unit_days(rhythm->unit)) + FAUSTUS_SUBSCRIPTION_SPARE, FALSE,
+                                         &expected, &count);
 
   for (index = 0u; fault == FF_NONE && index < count; index++) {
     if (faustus_schedule_lacking(&expected[index]) > 0) {
@@ -218,7 +218,7 @@ FaustusFault faustus_subscription_freed(const FaustusCommitment *commitments, ui
     fault = faustus_schedule_check(commitments[at].schedule);
 
     if (fault == FF_NONE) {
-      fault = f_schedule_expected_list(&arena, &commitments[at], today - FAUSTUS_SUBSCRIPTION_HELD, through, FALSE, &expected, &count);
+      fault = faustus_schedule_expected_list(&arena, &commitments[at], today - FAUSTUS_SUBSCRIPTION_HELD, through, FALSE, &expected, &count);
     }
 
     for (index = 0u; fault == FF_NONE && index < count && spare > 0; index++) {

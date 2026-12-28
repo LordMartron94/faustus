@@ -956,7 +956,7 @@ static FaustusFault f_waterfall_ahead_pay(NexusDataArena *arena, NexusDataList *
       continue;
     }
 
-    fault = f_schedule_expected_list(arena, &commitments[index], first, through, is_open, &expected, &count);
+    fault = faustus_schedule_expected_list(arena, &commitments[index], first, through, is_open, &expected, &count);
 
     for (each = 0u; fault == FF_NONE && each < count; each++) {
       FaustusAhead *account = f_waterfall_ahead_get(accounts, schedule->virtual_account);

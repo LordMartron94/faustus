@@ -133,7 +133,9 @@ static void f_price_and_kept_test(void) {
   FaustusExpected   expected[F_EXPECTED_CAPACITY];
   FaustusPrice      prices[2];
   FaustusExpected   kept[3] = {{0}};
-  uint32            count   = 0u;
+  FaustusExpected  *listed  = NULL;
+  NexusDataArena    arena;
+  uint32            count = 0u;
 
   prices[0].from   = f_day("2027-04-01");
   prices[0].amount = 99000;
@@ -167,6 +169,15 @@ static void f_price_and_kept_test(void) {
 
   F_CHECK(faustus_schedule_expected(&commitment, f_day("2027-01-01"), f_day("2027-05-01"), expected, 2u, &count) == FF_CAPACITY);
   F_CHECK(count == 6u);
+
+  /* The same list without a capacity to guess, and with what was kept from before the days changed when asked. */
+  nexus_data_arena_initialize(&arena);
+  commitment.since = f_day("2027-02-01");
+  F_CHECK(faustus_schedule_expected_list(&arena, &commitment, commitment.since, f_day("2027-05-01"), FALSE, &listed, &count) == FF_NONE);
+  F_CHECK(count == 4u && listed[0].due == f_day("2027-02-01"));
+  F_CHECK(faustus_schedule_expected_list(&arena, &commitment, commitment.since, f_day("2027-05-01"), TRUE, &listed, &count) == FF_NONE);
+  F_CHECK(count == 5u && listed[0].due == f_day("2027-01-15"));
+  nexus_data_arena_release(&arena);
 }
 
 static void f_refused_test(void) {

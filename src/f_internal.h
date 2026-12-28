@@ -173,10 +173,3 @@ Returns: FF_NONE, or FF_OVERFLOW when the debt outgrows the numbers.
 */
 extern FaustusFault f_debt_required_payments(const FaustusDebtTerms *terms, uint32 term_count, FaustusAmount owed, FaustusDay today,
                                              FaustusDay paused_until, FaustusAmount *out_payments, uint32 day_count);
-
-/*
-Summary: faustus_schedule_expected into a list of the arena's. with_overdue adds the kept occurrences due before
-commitment->since, which the schedule expected before its days changed.
-*/
-extern FaustusFault f_schedule_expected_list(NexusDataArena *arena, const FaustusCommitment *commitment, FaustusDay from, FaustusDay through,
-                                             boolean with_overdue, FaustusExpected **out_expected, uint32 *out_count);
