@@ -1122,6 +1122,10 @@ FaustusFault faustus_ledger_links_check(const FaustusTransaction *transaction, c
     return FF_NOT_PURCHASE;
   }
 
+  if (transaction->day < purchase->day) {
+    return FF_REFUND_EARLY;
+  }
+
   for (index = 0u; index < transaction->line_count; index++) {
     if (transaction->lines[index].account_kind == FAK_OUTSIDE) {
       f_ledger_total_add(&returned, transaction->lines[index].amount);

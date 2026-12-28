@@ -293,6 +293,11 @@ static void f_links_check(void) {
   F_CHECK(faustus_ledger_links_check(&first.transaction, linked, 2u) == FF_NONE);
   F_CHECK(faustus_ledger_links_check(&first.transaction, NULL, 0u) == FF_NOT_PURCHASE);
 
+  /* Nothing is returned before it was bought. */
+  first.transaction.day = linked[0].day - 1;
+  F_CHECK(faustus_ledger_links_check(&first.transaction, linked, 2u) == FF_REFUND_EARLY);
+  first.transaction.day = linked[0].day;
+
   linked[0].flags = FAUSTUS_TRANSACTION_VOID;
   F_CHECK(faustus_ledger_links_check(&first.transaction, linked, 2u) == FF_VOID_FINAL);
 

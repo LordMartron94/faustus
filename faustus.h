@@ -158,6 +158,8 @@ typedef enum FaustusFault {
   FF_DRAFT_GONE,  /* a draft changes a rule that is not there any more */
   FF_DRAFT_THERE, /* a draft adds a rule that is there already */
 
+  FF_REFUND_EARLY, /* a refund dated before its purchase */
+
   FF_COUNT
 } FaustusFault;
 
@@ -614,12 +616,13 @@ Summary: faustus_ledger_links_check says whether what a stored transaction says
   it corrects or refunds bears that out: for a check of stored books.
 Description:
   What it corrects is there and void, and no other counting transaction corrects
-  it. What it refunds is a purchase that counts, and its refunds together return
-  no more than was paid. A void transaction is bound by neither.
+  it. What it refunds is a purchase that counts, made on or before its day, and
+  its refunds together return no more than was paid. A void transaction is bound
+  by neither.
 Params: linked  the transaction it corrects or refunds, and the others that name
   that one so; more are passed over. May be NULL when linked_count is 0.
 Errors: returns FF_NONE, FF_CORRECTS_LIVE, FF_NOT_PURCHASE, FF_VOID_FINAL,
-  FF_REFUND_OVER or FF_OVERFLOW.
+  FF_REFUND_EARLY, FF_REFUND_OVER or FF_OVERFLOW.
 */
 extern FaustusFault faustus_ledger_links_check(const FaustusTransaction *transaction, const FaustusTransaction *linked, uint32 linked_count);
 

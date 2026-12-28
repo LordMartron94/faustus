@@ -110,6 +110,8 @@ const char *faustus_fault_describe(FaustusFault fault) {
     return "The rule it changes is not there any more.";
   case FF_DRAFT_THERE:
     return "The rule it adds is there already.";
+  case FF_REFUND_EARLY:
+    return "A refund is not dated before its purchase.";
   case FF_COUNT:
   default:
     NEXUS_PROGRAM_PANIC("faustus: not a fault");
