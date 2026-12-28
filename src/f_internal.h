@@ -7,11 +7,6 @@
 /* Summary: an estimated amount, or one the same party asks, may be off by one part in this many. */
 #define FAUSTUS_SCHEDULE_MATCH_PART 4
 
-/* Summary: a total order of IDs, which breaks ties the same way each time. */
-static NEXUS_MAYBE_UNUSED boolean f_id_precedes(NexusUUID first, NexusUUID second) {
-  return first.hi != second.hi ? first.hi < second.hi : first.lo < second.lo;
-}
-
 /* Summary: TRUE for an account of the caller's: a money account, holding or debt. */
 static NEXUS_MAYBE_UNUSED boolean f_ledger_kind_is_own(FaustusAccountKind kind) {
   return kind == FAK_MONEY || kind == FAK_HOLDING || kind == FAK_DEBT;
@@ -65,7 +60,7 @@ static NEXUS_MAYBE_UNUSED int32 f_virtual_compare(const void *left, const void *
     return 0;
   }
 
-  return f_id_precedes(first, second) ? -1 : 1;
+  return nexus_identity_uuid_precedes(first, second) ? -1 : 1;
 }
 
 /* Summary: where the element whose ID is at `offset` stands; the list's length when it is not there. */

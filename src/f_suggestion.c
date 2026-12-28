@@ -536,7 +536,7 @@ static boolean f_suggestion_debt_precedes(const FaustusSuggestionDebt *first, co
     second_key = UINT32_MAX_VAL - f_suggestion_rate(&second->owed, today);
   }
 
-  return first_key != second_key ? first_key < second_key : f_id_precedes(first->owed.debt, second->owed.debt);
+  return first_key != second_key ? first_key < second_key : nexus_identity_uuid_precedes(first->owed.debt, second->owed.debt);
 }
 
 /* The interest paying an amount tomorrow saves; 0 when the debt is not repaid within what can be told. */

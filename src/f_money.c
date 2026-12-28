@@ -161,7 +161,7 @@ static boolean f_money_fraction_precedes(const NexusInt128 *fractions, const Fau
   }
 
   if (!nexus_uint128_compare(one, other)) {
-    return f_id_precedes(one, other);
+    return nexus_identity_uuid_precedes(one, other);
   }
 
   return first < second;

@@ -440,7 +440,7 @@ FaustusFault faustus_ledger_change_check(const FaustusChart *chart, const Faustu
 
 /* Summary: TRUE when an amount of this ID is taken after the bound's: the larger amount first, then the smaller ID. */
 static boolean f_ledger_share_follows(FaustusAmount amount, NexusUUID id, FaustusAmount bound, NexusUUID bound_id) {
-  return amount < bound || (amount == bound && f_id_precedes(bound_id, id));
+  return amount < bound || (amount == bound && nexus_identity_uuid_precedes(bound_id, id));
 }
 
 /* Summary: an account whose money may be divided anew in this currency: counted, open and holding it. */

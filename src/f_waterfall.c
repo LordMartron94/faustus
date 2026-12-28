@@ -33,7 +33,7 @@ static int32 f_waterfall_slot_compare(const void *left, const void *right, void 
   }
 
   if (!nexus_uint128_compare(first->layer, second->layer)) {
-    return f_id_precedes(first->layer, second->layer) ? -1 : 1;
+    return nexus_identity_uuid_precedes(first->layer, second->layer) ? -1 : 1;
   }
 
   if (first->priority != second->priority) {
@@ -44,7 +44,7 @@ static int32 f_waterfall_slot_compare(const void *left, const void *right, void 
     return 0;
   }
 
-  return f_id_precedes(first->bucket, second->bucket) ? -1 : 1;
+  return nexus_identity_uuid_precedes(first->bucket, second->bucket) ? -1 : 1;
 }
 
 const FaustusLayer *f_waterfall_layer_find(const FaustusRules *rules, NexusUUID id) {
@@ -468,7 +468,7 @@ static int32 f_waterfall_figure_compare(const void *left, const void *right, voi
     return 0;
   }
 
-  return f_id_precedes(first->virtual_account, second->virtual_account) ? -1 : 1;
+  return nexus_identity_uuid_precedes(first->virtual_account, second->virtual_account) ? -1 : 1;
 }
 
 FaustusFault faustus_waterfall_leftovers(const FaustusRules *rules, const FaustusPeriodFigures *figures, FaustusMove *out_moves, uint32 capacity,
