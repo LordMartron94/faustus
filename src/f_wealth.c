@@ -4,9 +4,6 @@
 
 #include "./f_internal.h"
 
-/* A unit of a holding, in the decimals of its quantity: 10 to FAUSTUS_QUANTITY_SCALE. */
-#define FAUSTUS_WEALTH_UNIT ((int64)100000000)
-
 FaustusFault faustus_wealth_holding_value(const FaustusBalances *balances, NexusUUID holding, FaustusCurrency currency, FaustusDay day,
                                           const FaustusValuation *valuations, uint32 valuation_count, FaustusHoldingValue *out_value) {
   const FaustusValuation *latest = NULL;
@@ -48,7 +45,7 @@ FaustusFault faustus_wealth_holding_value(const FaustusBalances *balances, Nexus
 
     is_exact = nexus_int128_multiply(nexus_int128_from_int64(held.quantity), nexus_int128_from_int64(latest->value), &scaled);
     NEXUS_PROGRAM_INVARIANT(is_exact, "faustus: a product of 64 bits left 128");
-    fault = f_money_quotient_round(scaled, nexus_int128_from_int64(FAUSTUS_WEALTH_UNIT), &held.value);
+    fault = f_money_quotient_round(scaled, nexus_int128_from_uint64(nexus_strings_decimal_unit(FAUSTUS_QUANTITY_SCALE)), &held.value);
 
     if (fault != FF_NONE) {
       return fault;
@@ -102,9 +99,8 @@ FaustusAmount faustus_wealth_emergency(FaustusAmount value, uint32 share) {
 /* Adds an amount in `from` to a sum in the currency asked for. */
 static FaustusFault f_wealth_add(FaustusAmount amount, FaustusCurrency from, FaustusCurrency into, const FaustusRate *rates, uint32 rate_count,
                                  FaustusAmount *sum) {
-  const FaustusRate *rate  = NULL;
-  FaustusAmount      made  = amount;
-  NexusInt128        total = nexus_int128_from_int64(0);
+  const FaustusRate *rate = NULL;
+  FaustusAmount      made = amount;
   uint32             index;
 
   if (amount == 0) {
@@ -131,11 +127,7 @@ static FaustusFault f_wealth_add(FaustusAmount amount, FaustusCurrency from, Fau
     }
   }
 
-  if (!nexus_int128_add(nexus_int128_from_int64(*sum), nexus_int128_from_int64(made), &total) || !nexus_int128_to_int64(total, sum)) {
-    return FF_OVERFLOW;
-  }
-
-  return FF_NONE;
+  return nexus_int64_add(*sum, made, sum) ? FF_NONE : FF_OVERFLOW;
 }
 
 FaustusFault faustus_wealth_worth(const FaustusBalances *balances, FaustusDay day, const FaustusValuation *valuations, uint32 valuation_count,

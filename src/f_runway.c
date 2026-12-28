@@ -16,13 +16,7 @@ until the money no longer covers it.
 #define FAUSTUS_RUNWAY_SHIFT 3
 
 static FaustusFault f_runway_add(FaustusAmount *sum, FaustusAmount amount) {
-  if ((amount > 0 && *sum > INT64_MAX_VAL - amount) || (amount < 0 && *sum < INT64_MIN_VAL - amount)) {
-    return FF_OVERFLOW;
-  }
-
-  *sum += amount;
-
-  return FF_NONE;
+  return nexus_int64_add(*sum, amount, sum) ? FF_NONE : FF_OVERFLOW;
 }
 
 /* An amount of a currency in the scenario's. */
@@ -152,7 +146,6 @@ FaustusFault faustus_runway_project(NexusDataArena *arena, const FaustusScenario
   FaustusRunway runway = {FAUSTUS_DAY_NONE, 0, 0u};
   FaustusDay    target = scenario->start;
   FaustusFault  fault  = FF_NONE;
-  NexusDateTime date;
 
   uint32 steps = 0u;
   uint32 offset;
@@ -239,14 +232,10 @@ FaustusFault faustus_runway_project(NexusDataArena *arena, const FaustusScenario
   }
 
   if (runway.end != FAUSTUS_DAY_NONE) {
-    if (!nexus_time_date_from_days(scenario->start, &date)) {
-      return FF_OVERFLOW;
-    }
-
     for (;;) {
-      NexusDateTime later;
+      FaustusDay later = 0;
 
-      if (!nexus_time_date_add_months(date, runway.months + 1u, &later) || nexus_time_date_to_days(later) > runway.end) {
+      if (!f_period_months_on(scenario->start, (int64)runway.months + 1, &later) || later > runway.end) {
         break;
       }
 

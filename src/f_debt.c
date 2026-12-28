@@ -99,6 +99,8 @@ static FaustusFault f_debt_interest_between(const FaustusDebtTerms *terms, uint3
 /* Adds the interest up to a day to what is owed, or marks the debt as run away. */
 static void f_debt_accrue(FaustusDebtState *state, FaustusDay day) {
   FaustusAmount interest = 0;
+  FaustusAmount owed     = 0;
+  FaustusAmount charged  = 0;
   FaustusFault  fault;
 
   if (day <= state->accrued) {
@@ -107,15 +109,15 @@ static void f_debt_accrue(FaustusDebtState *state, FaustusDay day) {
 
   fault = f_debt_interest_between(state->terms, state->term_count, state->owed, state->accrued, day, &interest);
 
-  if (fault != FF_NONE || interest > INT64_MAX_VAL - state->owed || interest > INT64_MAX_VAL - state->interest) {
+  if (fault != FF_NONE || !nexus_int64_add(state->owed, interest, &owed) || !nexus_int64_add(state->interest, interest, &charged)) {
     state->is_runaway = TRUE;
 
     return;
   }
 
-  state->owed += interest;
-  state->interest += interest;
-  state->accrued = day;
+  state->owed     = owed;
+  state->interest = charged;
+  state->accrued  = day;
 }
 
 /* Takes an amount off what is owed; returns what was not needed. */
