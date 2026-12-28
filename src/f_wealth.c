@@ -40,12 +40,13 @@ FaustusFault faustus_wealth_holding_value(const FaustusBalances *balances, Nexus
 
   if (latest != NULL) {
     NexusInt128  scaled = nexus_int128_from_int64(0);
+    uint32       down   = FAUSTUS_QUANTITY_SCALE + FAUSTUS_PRICE_SCALE - faustus_money_currency_digits(currency);
     boolean      is_exact;
     FaustusFault fault;
 
-    is_exact = nexus_int128_multiply(nexus_int128_from_int64(held.quantity), nexus_int128_from_int64(latest->value), &scaled);
+    is_exact = nexus_int128_multiply(nexus_int128_from_int64(held.quantity), nexus_int128_from_int64(latest->price), &scaled);
     NEXUS_PROGRAM_INVARIANT(is_exact, "faustus: a product of 64 bits left 128");
-    fault = f_money_quotient_round(scaled, nexus_int128_from_uint64(nexus_strings_decimal_unit(FAUSTUS_QUANTITY_SCALE)), &held.value);
+    fault = f_money_quotient_round(scaled, nexus_int128_from_uint64(nexus_strings_decimal_unit(down)), &held.value);
 
     if (fault != FF_NONE) {
       return fault;

@@ -222,6 +222,8 @@ extern uint32 faustus_money_currency_digits(FaustusCurrency currency);
 /* The decimals of a rate and of a holding's quantity. */
 #define FAUSTUS_RATE_SCALE     8u
 #define FAUSTUS_QUANTITY_SCALE 8u
+/* The decimals of a unit's price, in whole units of its currency: a coin may be worth less than a cent. */
+#define FAUSTUS_PRICE_SCALE 8u
 
 /*
 Summary: a rate the owner typed.
@@ -1917,10 +1919,13 @@ Summary: what one unit of a holding was worth on a day. A listed thing is a
   holding of quantity 1.
 Description: the caller keeps every valuation; a later one never replaces an
   earlier one, and of two of one day the later in the array counts.
+Fields:
+  price  of one unit, in whole units of `currency` with FAUSTUS_PRICE_SCALE
+    decimals, as a rate is: 12345 says 0.00012345
 */
 typedef struct FaustusValuation {
   NexusUUID       account;
-  FaustusAmount   value;
+  int64           price;
   FaustusCurrency currency;
   FaustusDay      day;
 } FaustusValuation;
@@ -1937,8 +1942,8 @@ typedef struct FaustusHoldingValue {
 Summary: faustus_wealth_holding_value gives a holding on the balances' day, at
   its latest valuation on or before `day`.
 Description:
-  The value is the quantity times that unit's value, rounded half away from
-  zero. A holding never valued by then counts at what was paid, and at nothing
+  The value is the quantity times that unit's price, rounded half away from
+  zero to the currency's smallest unit. A holding never valued by then counts at what was paid, and at nothing
   when sales brought more.
 Params:
   currency  the holding's; valuations and lines of another are passed over

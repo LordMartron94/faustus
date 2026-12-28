@@ -106,11 +106,12 @@ static FaustusBalances *f_books_history(FBooks *books, FaustusDay as_of) {
   return balances;
 }
 
-static FaustusValuation f_valuation(const FBooks *books, NexusUUID holding, FaustusAmount value, FaustusDay day) {
+/* A valuation of so many cents a unit. */
+static FaustusValuation f_valuation(const FBooks *books, NexusUUID holding, FaustusAmount cents, FaustusDay day) {
   FaustusValuation valuation;
 
   valuation.account  = holding;
-  valuation.value    = value;
+  valuation.price    = cents * (int64)(F_UNIT / 100u);
   valuation.currency = books->euro;
   valuation.day      = day;
 
@@ -159,6 +160,11 @@ static void f_holding_check(void) {
   F_CHECK(held.value == 5000 && held.valued_on == FAUSTUS_DAY_NONE);
 
   F_CHECK(faustus_wealth_held_check(balances) == FF_NONE);
+
+  /* A unit worth less than a cent: 6 of them at 0.00412345 are 0.0247, so 2 cents. */
+  valuations[0].price = 412345;
+  F_CHECK(faustus_wealth_holding_value(balances, books.share, books.euro, F_TODAY, valuations, 1u, &held) == FF_NONE);
+  F_CHECK(held.value == 2);
 }
 
 static void f_past_check(void) {
