@@ -340,18 +340,16 @@ static void f_report_merge(FaustusReport *report) {
   report->merged_count = kept;
 }
 
-boolean faustus_report_next(const FaustusReport *report, uint32 *cursor, FaustusTotal *out_total) {
-  FaustusReport *own = (FaustusReport *)report;
-
-  if (own->merged == NULL) {
-    f_report_merge(own);
+boolean faustus_report_next(FaustusReport *report, uint32 *cursor, FaustusTotal *out_total) {
+  if (report->merged == NULL) {
+    f_report_merge(report);
   }
 
-  if (*cursor >= own->merged_count) {
+  if (*cursor >= report->merged_count) {
     return FALSE;
   }
 
-  *out_total = own->merged[*cursor];
+  *out_total = report->merged[*cursor];
   (*cursor)++;
 
   return TRUE;

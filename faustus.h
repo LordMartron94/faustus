@@ -2782,7 +2782,7 @@ Summary: the next total, by period, then spending before income, then by
   category, virtual account, account and party.
 Params: cursor  in and out; 0 to begin. Add nothing while walking.
 */
-extern boolean faustus_report_next(const FaustusReport *report, uint32 *cursor, FaustusTotal *out_total);
+extern boolean faustus_report_next(FaustusReport *report, uint32 *cursor, FaustusTotal *out_total);
 
 /*
 Summary: what a virtual account holds at its period's end, by its figures; below
