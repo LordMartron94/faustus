@@ -1989,8 +1989,9 @@ typedef enum FaustusOrderEntryKind {
   FOE_PURCHASE,
   FOE_SET_ASIDE,
   FOE_PAYMENT,
-  FOE_FEE,    /* a late fee: an expense on the pay-later account, owed as a part of its own */
-  FOE_RETURN, /* a refund of the purchase */
+  FOE_FEE,                /* a late fee: an expense on the pay-later account, owed as a part of its own */
+  FOE_RETURN,             /* a refund of the purchase; it takes off the agreed parts, and only the excess off late fees */
+  FOE_RETURN_COVERS_FEES, /* a refund of the purchase that takes off the parts due last first, late fees among them */
 
   FOE_COUNT
 } FaustusOrderEntryKind;
@@ -2006,6 +2007,7 @@ Summary: where one part stands.
 Fields:
   amount     paid + returned + owed
   set_aside  how much of owed has its money set aside
+  fee        a late fee, not an agreed part
 */
 typedef struct FaustusOrderPartState {
   FaustusDay    due;
@@ -2014,6 +2016,7 @@ typedef struct FaustusOrderPartState {
   FaustusAmount returned;
   FaustusAmount owed;
   FaustusAmount set_aside;
+  boolean       fee;
 } FaustusOrderPartState;
 
 /*
@@ -2024,6 +2027,7 @@ Fields:
   paid      what payments have paid
   returned  what returns have taken off what is owed; money paid back to another
     account is not in it
+  covering  how much of returned is of returns that cover late fees
   owed      total + fees - paid - returned
   unset     how much of owed has no money set aside: what stands on Due later
 */
@@ -2032,6 +2036,7 @@ typedef struct FaustusOrderState {
   FaustusAmount fees;
   FaustusAmount paid;
   FaustusAmount returned;
+  FaustusAmount covering;
   FaustusAmount owed;
   FaustusAmount unset;
 } FaustusOrderState;
@@ -2049,9 +2054,11 @@ Summary: faustus_order_state derives where an order and its parts stand from its
   transactions.
 Description:
   Void transactions and lines of other currencies count for nothing. Each late
-  fee is a part of its own, due on its day. Returns take the parts due last
-  first, payments fill the earliest first, and what is set aside goes to the
-  earliest parts still owed. Without a purchase that counts the order is empty:
+  fee is a part of its own, due on its day. FOE_RETURN_COVERS_FEES returns take
+  the parts due last first, fees among them, and are dealt before the others.
+  FOE_RETURN ones take the agreed parts, the last due first, and only what is
+  left of them takes the fees, the last due first. Payments fill the earliest
+  first, and what is set aside goes to the earliest parts still owed. Without a purchase that counts the order is empty:
   all zero and no part.
 Params:
   parts      as agreed, in any order; they add up to the purchase

@@ -79,7 +79,7 @@ static FaustusTransaction *f_book(FOrderBooks *books, FaustusOrderEntryKind kind
 
   faustus_ledger_transaction_init(transaction, f_id(100u + books->count), day, books->lines[books->count], line_count);
 
-  if (kind == FOE_RETURN) {
+  if (kind == FOE_RETURN || kind == FOE_RETURN_COVERS_FEES) {
     transaction->refunds = books->transactions[0].id;
   }
 
@@ -263,6 +263,41 @@ static void f_fee_and_void_test(void) {
   F_CHECK(f_state(&books) == FF_ORDER_OVER);
 }
 
+/* Returns come off the agreed parts first, or take the late fee with them when the owner says so. */
+static void f_return_fee_test(void) {
+  FOrderBooks books;
+
+  f_books_init(&books);
+  f_buy(&books, TRUE);
+  faustus_order_purchase_lines(&books.order, 500, TRUE, nexus_identity_uuid_nil(), f_day("2027-05-01"), books.lines[books.count]);
+  (void)f_book(&books, FOE_FEE, 2u, f_day("2027-05-01"));
+  F_CHECK(f_state(&books) == FF_NONE && books.states[3].fee && !books.states[2].fee);
+
+  F_CHECK(f_return(&books, 2u, 1000) == FF_NONE);
+  f_check_part(&books.states[2], 0, 1000, 2000, 2000);
+  f_check_part(&books.states[3], 0, 0, 500, 500);
+
+  /* The same return, said to cover the fee: the parts due last first, the fee among them. */
+  books.entries[2].kind = FOE_RETURN_COVERS_FEES;
+  F_CHECK(f_state(&books) == FF_NONE && books.state.covering == 1000);
+  f_check_part(&books.states[2], 0, 500, 2500, 2500);
+  f_check_part(&books.states[3], 0, 500, 0, 0);
+
+  /* Only what passes the agreed parts comes off the fee. */
+  books.entries[2].kind = FOE_RETURN;
+  F_CHECK(f_return(&books, 2u, 8200) == FF_NONE);
+  f_check_part(&books.states[0], 0, 3000, 0, 0);
+  f_check_part(&books.states[3], 0, 200, 300, 300);
+
+  /* One of each: the covering one is dealt first, and the other takes what the parts have left. */
+  books.entries[2].kind = FOE_RETURN_COVERS_FEES;
+  F_CHECK(f_state(&books) == FF_NONE);
+  f_check_part(&books.states[0], 0, 3000, 0, 0);
+  f_check_part(&books.states[1], 0, 3000, 0, 0);
+  f_check_part(&books.states[2], 0, 2700, 300, 300);
+  f_check_part(&books.states[3], 0, 500, 0, 0);
+}
+
 /* Voiding a set aside that a payment has used leaves less unset than nothing. */
 static void f_void_refused_test(void) {
   FOrderBooks books;
@@ -429,6 +464,7 @@ int main(void) {
   f_each_part_test();
   f_now_test();
   f_fee_and_void_test();
+  f_return_fee_test();
   f_void_refused_test();
   f_commitments_test();
   f_figures_test();

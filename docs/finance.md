@@ -391,8 +391,13 @@ flagged void it returns `FF_ORDER_OVER` when the rest no longer holds.
 
 - A late fee is an ordinary expense on the pay-later account and a part of its
   own, due on its day.
-- Returns take the parts due last first, payments fill the earliest first, and
-  what is set aside belongs to the earliest parts still owed.
+- A return (`FOE_RETURN`) takes the agreed parts, the last due first, and only
+  what is left of it takes late fees. One the owner says covers the fee
+  (`FOE_RETURN_COVERS_FEES`) takes the parts due last first, fees among them,
+  and is dealt before the others. The choice moves no money, so the caller
+  stores it and passes it as the entry's kind.
+- Payments fill the earliest parts first, and what is set aside belongs to the
+  earliest parts still owed.
 - Every refund of an order's purchase takes its lines from
   `faustus_order_return_lines`, not `faustus_ledger_refund_lines`, which would
   put money paid back on Due later.

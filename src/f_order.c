@@ -45,7 +45,7 @@ static FaustusAmount f_order_paid_back(const FaustusOrder *order, const FaustusT
 }
 
 /* Puts a part among those sorted by their due day, after the ones of the same day. */
-static void f_order_part_insert(FaustusOrderPartState *parts, uint32 count, FaustusDay due, FaustusAmount amount) {
+static void f_order_part_insert(FaustusOrderPartState *parts, uint32 count, FaustusDay due, FaustusAmount amount, boolean is_fee) {
   uint32 at;
 
   for (at = count; at > 0u; at--) {
@@ -62,6 +62,7 @@ static void f_order_part_insert(FaustusOrderPartState *parts, uint32 count, Faus
   parts[at].returned  = 0;
   parts[at].owed      = 0;
   parts[at].set_aside = 0;
+  parts[at].fee       = is_fee;
 }
 
 /* Takes from what is left of a sum what fits in `room`. */
@@ -73,15 +74,34 @@ static FaustusAmount f_order_take(FaustusAmount *left, FaustusAmount room) {
   return taken;
 }
 
-/* Deals returns, payments and what is set aside over parts sorted by their due day. */
+/*
+Deals returns, payments and what is set aside over parts sorted by their due day. The returns that cover fees are
+dealt first, over every part, the last first; the others over the agreed parts, the last first, and only what is
+left of them over the fees.
+*/
 static void f_order_part_fill(const FaustusOrderState *state, FaustusOrderPartState *parts, uint32 count) {
-  FaustusAmount returned  = state->returned;
+  FaustusAmount covering  = state->covering;
+  FaustusAmount returned  = state->returned - state->covering;
   FaustusAmount paid      = state->paid;
   FaustusAmount set_aside = state->owed - state->unset;
   uint32        index;
 
   for (index = count; index > 0u; index--) {
-    parts[index - 1u].returned = f_order_take(&returned, parts[index - 1u].amount);
+    parts[index - 1u].returned = f_order_take(&covering, parts[index - 1u].amount);
+  }
+
+  for (index = count; index > 0u; index--) {
+    FaustusOrderPartState *part = &parts[index - 1u];
+
+    if (!part->fee) {
+      part->returned += f_order_take(&returned, part->amount - part->returned);
+    }
+  }
+
+  for (index = count; index > 0u; index--) {
+    FaustusOrderPartState *part = &parts[index - 1u];
+
+    part->returned += f_order_take(&returned, part->amount - part->returned);
   }
 
   for (index = 0u; index < count; index++) {
@@ -109,7 +129,7 @@ FaustusFault faustus_order_parts_check(const FaustusOrderPart *parts, uint32 par
 FaustusFault faustus_order_state(const FaustusOrder *order, const FaustusOrderPart *parts, uint32 part_count, const FaustusOrderEntry *entries,
                                  uint32 entry_count, FaustusOrderState *out_state, FaustusOrderPartState *out_parts, uint32 capacity,
                                  uint32 *out_count) {
-  FaustusOrderState state       = {0, 0, 0, 0, 0, 0};
+  FaustusOrderState state       = {0, 0, 0, 0, 0, 0, 0};
   FaustusAmount     due_later   = 0; /* what the lines on Due later add up to */
   FaustusAmount     planned     = 0;
   FaustusAmount     paid_back   = 0; /* by returns, to other accounts */
@@ -148,7 +168,13 @@ FaustusFault faustus_order_state(const FaustusOrder *order, const FaustusOrderPa
       is_added = nexus_int64_add(state.paid, amount, &state.paid);
       break;
     case FOE_RETURN:
+    case FOE_RETURN_COVERS_FEES:
       is_added = nexus_int64_add(state.returned, amount, &state.returned);
+
+      if (is_added && entries[index].kind == FOE_RETURN_COVERS_FEES) {
+        is_added = nexus_int64_add(state.covering, amount, &state.covering);
+      }
+
       paid_back += f_order_paid_back(order, transaction);
       break;
     case FOE_SET_ASIDE:
@@ -204,7 +230,7 @@ FaustusFault faustus_order_state(const FaustusOrder *order, const FaustusOrderPa
   }
 
   for (index = 0u; index < part_count; index++) {
-    f_order_part_insert(out_parts, count, parts[index].due, parts[index].amount);
+    f_order_part_insert(out_parts, count, parts[index].due, parts[index].amount, FALSE);
     count++;
   }
 
@@ -212,7 +238,7 @@ FaustusFault faustus_order_state(const FaustusOrder *order, const FaustusOrderPa
     const FaustusTransaction *transaction = entries[index].transaction;
 
     if (entries[index].kind == FOE_FEE && (transaction->flags & FAUSTUS_TRANSACTION_VOID) == 0u) {
-      f_order_part_insert(out_parts, count, transaction->day, -f_order_sum(order, transaction, FALSE));
+      f_order_part_insert(out_parts, count, transaction->day, -f_order_sum(order, transaction, FALSE), TRUE);
       count++;
     }
   }
