@@ -115,9 +115,10 @@ FaustusFault faustus_order_state(const FaustusOrder *order, const FaustusOrderPa
   FaustusAmount     paid_back   = 0; /* by returns, to other accounts */
   boolean           is_bought   = FALSE;
   boolean           is_followed = FALSE; /* some other transaction of it counts */
-  uint32            fee_count   = 0u;
-  uint32            count       = 0u;
-  uint32            index;
+
+  uint32 fee_count = 0u;
+  uint32 count     = 0u;
+  uint32 index;
 
   *out_count = 0u;
 
