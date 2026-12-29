@@ -1,7 +1,6 @@
 #include <nexus.h>
 
 #include "../faustus.h"
-#include "./f_internal.h"
 
 /* Adds an amount that is not below zero; FALSE when the sum leaves 64 bits. */
 static boolean f_order_add(FaustusAmount *total, FaustusAmount amount) {
