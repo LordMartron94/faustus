@@ -110,6 +110,66 @@ static FaustusFault f_wealth_add(FaustusAmount amount, FaustusCurrency from, Fau
   return nexus_int64_add(*sum, made, sum) ? FF_NONE : FF_OVERFLOW;
 }
 
+/* TRUE when no entry before the one at `index` is in its currency. */
+static boolean f_wealth_currency_is_first(const FaustusBalances *balances, uint32 index, FaustusCurrency currency) {
+  FaustusBalanceEntry entry;
+  uint32              cursor = 0u;
+
+  for (;;) {
+    if (cursor >= index || !faustus_balances_next(balances, &cursor, &entry)) {
+      break;
+    }
+
+    if (entry.currency == currency) {
+      return FALSE;
+    }
+  }
+
+  return TRUE;
+}
+
+/* Summary: the parts of net worth that one currency holds, each summed in that currency. */
+static FaustusFault f_wealth_currency_sum(const FaustusBalances *balances, FaustusCurrency currency, FaustusDay day,
+                                          const FaustusValuation *valuations, uint32 valuation_count, FaustusWorth *worth) {
+  FaustusBalanceEntry entry;
+  FaustusFault        fault  = FF_NONE;
+  uint32              cursor = 0u;
+
+  for (;;) {
+    if (fault != FF_NONE || !faustus_balances_next(balances, &cursor, &entry)) {
+      break;
+    }
+
+    if (entry.currency != currency) {
+      continue;
+    }
+
+    if (entry.account_kind == FAK_MONEY) {
+      fault = f_wealth_add(entry.moved + entry.pending, currency, currency, NULL, 0u, &worth->money);
+    } else if (entry.account_kind == FAK_HOLDING) {
+      /* A holding's lines name no virtual account, so it has one entry for each currency. */
+      FaustusHoldingValue held;
+
+      fault = faustus_wealth_holding_value(balances, entry.account, currency, day, valuations, valuation_count, &held);
+
+      if (fault == FF_NONE) {
+        fault = f_wealth_add(held.value, currency, currency, NULL, 0u, &worth->assets);
+      }
+
+      if (fault == FF_NONE && held.quantity != 0 && held.valued_on != FAUSTUS_DAY_NONE &&
+          (worth->oldest_valuation == FAUSTUS_DAY_NONE || held.valued_on < worth->oldest_valuation)) {
+        worth->oldest_valuation = held.valued_on;
+      }
+    } else {
+      FaustusAmount owed = entry.moved + entry.pending;
+
+      fault = f_wealth_add(owed, currency, currency, NULL, 0u, owed < 0 ? &worth->debts : &worth->claims);
+    }
+  }
+
+  return fault;
+}
+
 FaustusFault faustus_wealth_worth(const FaustusBalances *balances, FaustusDay day, const FaustusValuation *valuations, uint32 valuation_count,
                                   const FaustusRate *rates, uint32 rate_count, FaustusCurrency currency, FaustusWorth *out_worth) {
   FaustusBalanceEntry entry;
@@ -120,31 +180,39 @@ FaustusFault faustus_wealth_worth(const FaustusBalances *balances, FaustusDay da
   nexus_memory_object_clear(worth);
   worth.oldest_valuation = FAUSTUS_DAY_NONE;
 
+  /* Each currency's sum is converted once, so it is rounded once, however the money is divided over accounts. */
   for (;;) {
     if (fault != FF_NONE || !faustus_balances_next(balances, &cursor, &entry)) {
       break;
     }
 
-    if (entry.account_kind == FAK_MONEY) {
-      fault = f_wealth_add(entry.moved + entry.pending, entry.currency, currency, rates, rate_count, &worth.money);
-    } else if (entry.account_kind == FAK_HOLDING) {
-      /* A holding's lines name no virtual account, so it has one entry for each currency. */
-      FaustusHoldingValue held;
+    if (f_wealth_currency_is_first(balances, cursor - 1u, entry.currency)) {
+      FaustusWorth held;
 
-      fault = faustus_wealth_holding_value(balances, entry.account, entry.currency, day, valuations, valuation_count, &held);
+      nexus_memory_object_clear(held);
+      held.oldest_valuation = FAUSTUS_DAY_NONE;
+      fault                 = f_wealth_currency_sum(balances, entry.currency, day, valuations, valuation_count, &held);
 
       if (fault == FF_NONE) {
-        fault = f_wealth_add(held.value, entry.currency, currency, rates, rate_count, &worth.assets);
+        fault = f_wealth_add(held.money, entry.currency, currency, rates, rate_count, &worth.money);
       }
 
-      if (fault == FF_NONE && held.quantity != 0 && held.valued_on != FAUSTUS_DAY_NONE &&
-          (worth.oldest_valuation == FAUSTUS_DAY_NONE || held.valued_on < worth.oldest_valuation)) {
-        worth.oldest_valuation = held.valued_on;
+      if (fault == FF_NONE) {
+        fault = f_wealth_add(held.assets, entry.currency, currency, rates, rate_count, &worth.assets);
       }
-    } else {
-      FaustusAmount owed = entry.moved + entry.pending;
 
-      fault = f_wealth_add(owed, entry.currency, currency, rates, rate_count, owed < 0 ? &worth.debts : &worth.claims);
+      if (fault == FF_NONE) {
+        fault = f_wealth_add(held.debts, entry.currency, currency, rates, rate_count, &worth.debts);
+      }
+
+      if (fault == FF_NONE) {
+        fault = f_wealth_add(held.claims, entry.currency, currency, rates, rate_count, &worth.claims);
+      }
+
+      if (held.oldest_valuation != FAUSTUS_DAY_NONE &&
+          (worth.oldest_valuation == FAUSTUS_DAY_NONE || held.oldest_valuation < worth.oldest_valuation)) {
+        worth.oldest_valuation = held.oldest_valuation;
+      }
     }
   }
 

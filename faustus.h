@@ -2237,7 +2237,8 @@ typedef struct FaustusWorth {
 /*
 Summary: faustus_wealth_worth gives net worth at face value, without tax or
   forgiveness deductions: each holding as faustus_wealth_holding_value gives
-  it, other currencies at the rates given.
+  it, other currencies at the rates given, each currency's sum converted
+  once.
 Params:
   day    the day the balances were made for
   rates  from a currency into `currency`; of two of one currency the later in
