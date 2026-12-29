@@ -463,6 +463,17 @@ transaction took out of the Buffer without being marked, and
 `faustus_history_mark_check` whether it may be marked. None of this changes a
 target.
 
+## Statements
+
+`faustus_statement_account` draws up one money account in one currency over a
+stretch of days: the opening balance, every transaction that changed it with the
+balance after it and whether a check covers it, what is still to leave or arrive
+at the end, and the totals by purpose, which add up to closing less opening. It
+takes no filter, so no entry can be left out. Entries stand on the day the money
+moved, as the bank has them, so totals are by that day too. Net worth over only
+the accounts an owner chose counts balances with
+`faustus_balances_add_without`.
+
 ## Choices made here
 
 These are settled by the design and may be overruled.

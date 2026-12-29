@@ -66,8 +66,24 @@ static FaustusSum *f_balances_sum_get(FaustusBalances *balances, const FaustusLi
   return (FaustusSum *)nexus_data_list_append(balances->sums, &made);
 }
 
-/* Summary: counts a transaction (sign 1) or takes it out again (sign -1). */
-static FaustusFault f_balances_apply(FaustusBalances *balances, const FaustusTransaction *transaction, int64 sign) {
+static boolean f_balances_is_left_out(const FaustusLine *line, const NexusUUID *accounts, uint32 account_count) {
+  uint32 index;
+
+  for (index = 0u; line->account_kind == FAK_MONEY && index < account_count; index++) {
+    if (nexus_uint128_compare(line->account, accounts[index])) {
+      return TRUE;
+    }
+  }
+
+  return FALSE;
+}
+
+/*
+Summary: counts a transaction (sign 1) or takes it out again (sign -1), passing
+  over the lines on the money accounts left out.
+*/
+static FaustusFault f_balances_apply(FaustusBalances *balances, const FaustusTransaction *transaction, int64 sign, const NexusUUID *left_out,
+                                     uint32 left_out_count) {
   uint64  amounts     = balances->amounts;
   uint64  quantities  = balances->quantities;
   boolean is_dated_in = transaction->day <= balances->as_of;
@@ -104,7 +120,7 @@ static FaustusFault f_balances_apply(FaustusBalances *balances, const FaustusTra
     FaustusAmount      amount;
     boolean            is_moved;
 
-    if (!f_ledger_kind_is_own(line->account_kind)) {
+    if (!f_ledger_kind_is_own(line->account_kind) || f_balances_is_left_out(line, left_out, left_out_count)) {
       continue;
     }
 
@@ -134,11 +150,16 @@ static FaustusFault f_balances_apply(FaustusBalances *balances, const FaustusTra
 }
 
 FaustusFault faustus_balances_add(FaustusBalances *balances, const FaustusTransaction *transaction) {
-  return f_balances_apply(balances, transaction, 1);
+  return f_balances_apply(balances, transaction, 1, NULL, 0u);
+}
+
+FaustusFault faustus_balances_add_without(FaustusBalances *balances, const FaustusTransaction *transaction, const NexusUUID *accounts,
+                                          uint32 account_count) {
+  return f_balances_apply(balances, transaction, 1, accounts, account_count);
 }
 
 FaustusFault faustus_balances_remove(FaustusBalances *balances, const FaustusTransaction *transaction) {
-  return f_balances_apply(balances, transaction, -1);
+  return f_balances_apply(balances, transaction, -1, NULL, 0u);
 }
 
 FaustusAmount faustus_balances_account(const FaustusBalances *balances, NexusUUID account, FaustusCurrency currency) {

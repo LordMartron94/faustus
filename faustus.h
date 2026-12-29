@@ -747,6 +747,14 @@ Errors: removing what was not added is a programmer error that is not detected.
 extern FaustusFault faustus_balances_add(FaustusBalances *balances, const FaustusTransaction *transaction);
 extern FaustusFault faustus_balances_remove(FaustusBalances *balances, const FaustusTransaction *transaction);
 
+/*
+Summary: faustus_balances_add counting every line but those on some money
+  accounts: for sums over the accounts an owner chose.
+Params: accounts  those left out; may be NULL when account_count is 0
+Returns: as faustus_balances_add.
+*/
+extern FaustusFault faustus_balances_add_without(FaustusBalances *balances, const FaustusTransaction *transaction, const NexusUUID *accounts,
+                                                 uint32 account_count);
 /* Summary: what an account holds; for a counted one, what the bank would say. */
 extern FaustusAmount faustus_balances_account(const FaustusBalances *balances, NexusUUID account, FaustusCurrency currency);
 
@@ -2018,6 +2026,85 @@ Returns: FF_NONE, FF_OVERFLOW, or FF_CURRENCY_UNKNOWN for a missing rate.
 */
 extern FaustusFault faustus_wealth_worth(const FaustusBalances *balances, FaustusDay day, const FaustusValuation *valuations, uint32 valuation_count,
                                          const FaustusRate *rates, uint32 rate_count, FaustusCurrency currency, FaustusWorth *out_worth);
+
+/* ---------------------------------------------------------------------------- */
+/* STATEMENTS                                                                    */
+/* ---------------------------------------------------------------------------- */
+
+/*
+Summary: what one transaction did to a money account on one day.
+Fields:
+  transaction  its index in the transactions given
+  day          the day the account changed; of a pending one, the day it happened
+  amount       above zero when the account got more
+  balance      what the account held after it; of a pending one, 0
+  checked      a balance check covers every line of it
+*/
+typedef struct FaustusStatementEntry {
+  FaustusAmount amount;
+  FaustusAmount balance;
+  FaustusDay    day;
+  uint32        transaction;
+  boolean       checked;
+} FaustusStatementEntry;
+
+/*
+Summary: what the entries of a statement came to for one purpose.
+Fields:
+  kind      what the other side is: FAK_OUTSIDE spending and income, FAK_MONEY
+            a transfer between own accounts, any other the ledger's line of it
+  category  FAK_OUTSIDE only; nil for none
+*/
+typedef struct FaustusStatementTotal {
+  NexusUUID          category;
+  FaustusAmount      amount;
+  FaustusAccountKind kind;
+} FaustusStatementTotal;
+
+/*
+Summary: one money account in one currency over a stretch of days.
+Fields:
+  opening      what it held at the end of the day before the stretch
+  closing      opening and the entries together
+  received     the entries above zero, summed
+  paid         the entries below zero, summed
+  entries      by day, those of one day in the order of the transactions
+  pending      dated on or before the last day, and not on the account by then
+  totals       the entries by purpose, which add up to closing less opening
+  unchecked    how many entries no balance check covers
+*/
+typedef struct FaustusStatement {
+  const FaustusStatementEntry *entries;
+  const FaustusStatementEntry *pending;
+  const FaustusStatementTotal *totals;
+
+  FaustusAmount opening;
+  FaustusAmount closing;
+  FaustusAmount received;
+  FaustusAmount paid;
+
+  uint32 entry_count;
+  uint32 pending_count;
+  uint32 total_count;
+  uint32 unchecked;
+} FaustusStatement;
+
+/*
+Summary: faustus_statement_account draws up the statement of a money account.
+Description:
+  Every transaction that changes what the account holds in that currency is an
+  entry, on the day its money moved: no entry can be left out. One that leaves it
+  as it was, such as a move between virtual accounts, and a void one are none.
+  A purchase paid from several accounts splits its categories between them in
+  proportion (faustus_money_apportion).
+Params:
+  transactions   all of the owner's, in the order they were entered
+  stretch        both ends included
+  out_statement  out; its arrays are in the arena; only on FF_NONE
+Returns: FF_NONE or FF_OVERFLOW.
+*/
+extern FaustusFault faustus_statement_account(NexusDataArena *arena, const FaustusTransaction *transactions, uint32 transaction_count,
+                                              NexusUUID account, FaustusCurrency currency, FaustusPeriod stretch, FaustusStatement *out_statement);
 
 /*
 Summary: a debt's terms from a day on, as the lender states them. Faustus never
