@@ -430,6 +430,66 @@ static boolean f_spotted(const FaustusHistory *history, const FaustusSchedule *k
   return faustus_suggestion_schedule(history, kept, kept_count, &cursor, out_schedule, &last_paid);
 }
 
+/* A purchase paid from two virtual accounts, the first line on `account`, the second on `other`. */
+static void f_split(FaustusHistory *history, uint8 id, FaustusDay day, uint8 account, uint8 other, FaustusAmount first, FaustusAmount second,
+                    uint32 flags) {
+  FaustusLine        lines[3];
+  FaustusTransaction entry;
+
+  lines[0] = faustus_ledger_line_money(f_id(account), f_id(F_FUN), f_currency(), -first, day);
+  lines[1] = faustus_ledger_line_money(f_id(other), f_id(F_GROCERIES), f_currency(), -second, day);
+  lines[2] = faustus_ledger_line_other(FAK_OUTSIDE, nexus_identity_uuid_nil(), f_id(F_CATEGORY), f_currency(), first + second);
+  faustus_ledger_transaction_init(&entry, f_id(id), day, lines, 3u);
+  entry.party = f_id(F_PARTY);
+  entry.flags = flags;
+  F_CHECK(faustus_history_add(history, &entry) == FF_NONE);
+}
+
+/* A purchase split over virtual accounts is one payment, and an unexpected one counts for each with its share. */
+static void f_test_split(void) {
+  FaustusSchedule    schedule;
+  FaustusLine        line[2];
+  FaustusTransaction refund;
+  NexusDataArena     arena;
+  FaustusHistory    *history;
+
+  nexus_data_arena_initialize(&arena);
+  history = f_history(&arena);
+  f_split(history, 1u, F_OCTOBER + 2, F_BANK, F_BANK, 2000, 1000, 0u);
+  f_split(history, 2u, F_NOVEMBER + 2, F_BANK, F_BANK, 2000, 1000, 0u);
+  f_split(history, 3u, F_DECEMBER + 2, F_BANK, F_BANK, 2000, 1000, 0u);
+  F_CHECK(f_spotted(history, NULL, 0u, &schedule));
+  F_CHECK(schedule.amount == 3000 && nexus_uint128_compare(schedule.virtual_account, f_id(F_FUN)));
+  nexus_data_arena_release(&arena);
+
+  /* Out of two money accounts it is no schedule's payment. */
+  nexus_data_arena_initialize(&arena);
+  history = f_history(&arena);
+  f_split(history, 1u, F_OCTOBER + 2, F_BANK, F_SPARE, 2000, 1000, 0u);
+  f_split(history, 2u, F_NOVEMBER + 2, F_BANK, F_SPARE, 2000, 1000, 0u);
+  f_split(history, 3u, F_DECEMBER + 2, F_BANK, F_SPARE, 2000, 1000, 0u);
+  F_CHECK(!f_spotted(history, NULL, 0u, &schedule));
+  nexus_data_arena_release(&arena);
+
+  nexus_data_arena_initialize(&arena);
+  history = f_history(&arena);
+  f_split(history, 1u, F_DECEMBER + 2, F_BANK, F_BANK, 20000, 80000, FAUSTUS_TRANSACTION_UNEXPECTED);
+  F_CHECK(faustus_history_unexpected_spent(history, f_id(F_FUN), F_DECEMBER) == 20000);
+  F_CHECK(faustus_history_unexpected_spent(history, f_id(F_GROCERIES), F_DECEMBER) == 80000);
+  F_CHECK(faustus_history_worst_unexpected(history) == 100000);
+
+  /* A tenth of it refunded takes a tenth off each share. */
+  line[0] = faustus_ledger_line_money(f_id(F_BANK), f_id(F_FUN), f_currency(), 10000, F_DECEMBER + 3);
+  line[1] = faustus_ledger_line_other(FAK_OUTSIDE, nexus_identity_uuid_nil(), f_id(F_CATEGORY), f_currency(), -10000);
+  faustus_ledger_transaction_init(&refund, f_id(2u), F_DECEMBER + 3, line, 2u);
+  refund.refunds = f_id(1u);
+  F_CHECK(faustus_history_add(history, &refund) == FF_NONE);
+  F_CHECK(faustus_history_unexpected_spent(history, f_id(F_FUN), F_DECEMBER) == 18000);
+  F_CHECK(faustus_history_unexpected_spent(history, f_id(F_GROCERIES), F_DECEMBER) == 72000);
+  F_CHECK(faustus_history_worst_unexpected(history) == 90000);
+  nexus_data_arena_release(&arena);
+}
+
 static void f_test_spotted(void) {
   FaustusSchedule schedule;
   FaustusSchedule kept;
@@ -574,6 +634,7 @@ int main(void) {
   f_test_shortfalls();
   f_test_debts();
   f_test_spotted();
+  f_test_split();
   f_test_estimate();
   f_test_buckets();
 

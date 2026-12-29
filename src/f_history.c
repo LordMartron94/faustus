@@ -16,16 +16,18 @@ FaustusHistory *faustus_history_create(NexusDataArena *arena, const FaustusChart
   FaustusHistory *history = (FaustusHistory *)nexus_data_arena_allocate(arena, NEXUS_SIZEOF(*history));
 
   nexus_memory_object_clear(*history);
-  history->chart      = chart;
-  history->rules      = rules;
-  history->rule_count = rule_count;
-  history->currency   = currency;
-  history->today      = today;
-  history->income     = nexus_data_list_create_in_arena(arena, NEXUS_SIZEOF(FaustusHistoryEntry), FAUSTUS_HISTORY_CAPACITY);
-  history->unexpected = nexus_data_list_create_in_arena(arena, NEXUS_SIZEOF(FaustusHistoryEntry), FAUSTUS_HISTORY_CAPACITY);
-  history->refunds    = nexus_data_list_create_in_arena(arena, NEXUS_SIZEOF(FaustusHistoryEntry), FAUSTUS_HISTORY_CAPACITY);
-  history->moves      = nexus_data_list_create_in_arena(arena, NEXUS_SIZEOF(FaustusHistoryMove), FAUSTUS_HISTORY_CAPACITY);
-  history->payments   = nexus_data_list_create_in_arena(arena, NEXUS_SIZEOF(FaustusHistoryPayment), FAUSTUS_HISTORY_CAPACITY);
+  history->chart           = chart;
+  history->rules           = rules;
+  history->rule_count      = rule_count;
+  history->currency        = currency;
+  history->today           = today;
+  history->income          = nexus_data_list_create_in_arena(arena, NEXUS_SIZEOF(FaustusHistoryEntry), FAUSTUS_HISTORY_CAPACITY);
+  history->unexpected      = nexus_data_list_create_in_arena(arena, NEXUS_SIZEOF(FaustusHistoryEntry), FAUSTUS_HISTORY_CAPACITY);
+  history->unexpected_from = nexus_data_list_create_in_arena(arena, NEXUS_SIZEOF(FaustusHistoryEntry), FAUSTUS_HISTORY_CAPACITY);
+
+  history->refunds  = nexus_data_list_create_in_arena(arena, NEXUS_SIZEOF(FaustusHistoryEntry), FAUSTUS_HISTORY_CAPACITY);
+  history->moves    = nexus_data_list_create_in_arena(arena, NEXUS_SIZEOF(FaustusHistoryMove), FAUSTUS_HISTORY_CAPACITY);
+  history->payments = nexus_data_list_create_in_arena(arena, NEXUS_SIZEOF(FaustusHistoryPayment), FAUSTUS_HISTORY_CAPACITY);
 
   return history;
 }
@@ -80,9 +82,14 @@ static FaustusFault f_history_move_add(FaustusHistory *history, const FaustusTra
   return FF_NONE;
 }
 
-/* A purchase from a named party out of one money account; FALSE when the sizes no longer fit. */
+/*
+A purchase from a named party out of one money account, what it took from that account in all and the virtual account
+of its largest line; FALSE when the sizes no longer fit.
+*/
 static boolean f_history_payment_add(FaustusHistory *history, const FaustusTransaction *transaction) {
   FaustusHistoryPayment payment;
+  uint64                paid    = 0u; /* wraps, as the ledger's sums */
+  FaustusAmount         largest = 0;
   uint32                index;
 
   if (nexus_identity_uuid_is_nil(transaction->party) || !nexus_identity_uuid_is_nil(transaction->refunds) ||
@@ -102,13 +109,23 @@ static boolean f_history_payment_add(FaustusHistory *history, const FaustusTrans
     }
 
     if (line->account_kind == FAK_MONEY && line->amount < 0 && line->amount > INT64_MIN_VAL) {
-      payment.account         = line->account;
-      payment.virtual_account = line->virtual_account;
-      payment.amount          = -line->amount;
+      if (paid != 0u && !nexus_uint128_compare(line->account, payment.account)) {
+        return TRUE;
+      }
+
+      payment.account = line->account;
+      paid += (uint64)-line->amount;
+
+      if (-line->amount > largest) {
+        largest                 = -line->amount;
+        payment.virtual_account = line->virtual_account;
+      }
     } else if (line->account_kind == FAK_OUTSIDE) {
       payment.category = line->category;
     }
   }
+
+  payment.amount = (FaustusAmount)paid;
 
   if (payment.amount <= 0) {
     return TRUE;
@@ -119,6 +136,34 @@ static boolean f_history_payment_add(FaustusHistory *history, const FaustusTrans
   }
 
   (void)nexus_data_list_append(history->payments, &payment);
+
+  return TRUE;
+}
+
+/* What each money line of an unexpected purchase paid, for its share of it; FALSE when the sizes no longer fit. */
+static boolean f_history_unexpected_from_add(FaustusHistory *history, const FaustusTransaction *transaction) {
+  uint32 index;
+
+  for (index = 0u; index < transaction->line_count; index++) {
+    const FaustusLine  *line = &transaction->lines[index];
+    FaustusHistoryEntry from;
+
+    if (line->account_kind != FAK_MONEY || line->currency != history->currency || line->amount >= 0 || line->amount == INT64_MIN_VAL) {
+      continue;
+    }
+
+    nexus_memory_object_clear(from);
+    from.id              = transaction->id;
+    from.virtual_account = line->virtual_account;
+    from.amount          = -line->amount;
+    from.day             = transaction->day;
+
+    if (!f_history_amount_count(history, from.amount)) {
+      return FALSE;
+    }
+
+    (void)nexus_data_list_append(history->unexpected_from, &from);
+  }
 
   return TRUE;
 }
@@ -152,10 +197,6 @@ FaustusFault faustus_history_add(FaustusHistory *history, const FaustusTransacti
       spent += (uint64)line->amount;
     } else if (line->account_kind == FAK_MONEY) {
       arrived = arrived && line->moved != FAUSTUS_DAY_NONE;
-
-      if (line->amount < 0 && line->currency == history->currency) {
-        entry.virtual_account = line->virtual_account;
-      }
     }
   }
 
@@ -179,7 +220,7 @@ FaustusFault faustus_history_add(FaustusHistory *history, const FaustusTransacti
     return FF_NONE;
   }
 
-  if (!f_history_amount_count(history, entry.amount)) {
+  if (!f_history_amount_count(history, entry.amount) || (list == history->unexpected && !f_history_unexpected_from_add(history, transaction))) {
     return FF_OVERFLOW;
   }
 
@@ -349,28 +390,53 @@ FaustusAmount faustus_history_unmarked(const FaustusTransaction *transaction, Ne
 }
 
 FaustusAmount faustus_history_unexpected_spent(const FaustusHistory *history, NexusUUID virtual_account, FaustusDay since) {
-  uint_large    count = nexus_data_list_length_get(history->unexpected);
-  FaustusAmount spent = 0;
+  uint_large    count      = nexus_data_list_length_get(history->unexpected);
+  uint_large    from_count = nexus_data_list_length_get(history->unexpected_from);
+  FaustusAmount spent      = 0;
+  NexusInt128   scaled;
+  boolean       is_exact;
   uint_large    index;
-  uint_large    refund;
+  uint_large    other;
 
   for (index = 0u; index < count; index++) {
-    const FaustusHistoryEntry *entry  = (const FaustusHistoryEntry *)nexus_data_list_at(history->unexpected, index);
-    FaustusAmount              amount = entry->amount;
+    const FaustusHistoryEntry *entry = (const FaustusHistoryEntry *)nexus_data_list_at(history->unexpected, index);
+    FaustusAmount              left  = entry->amount;
+    FaustusAmount              own   = 0; /* of the money paid, from the account */
+    FaustusAmount              paid  = 0;
+    FaustusAmount              share = 0;
 
-    if (entry->day < since || !nexus_uint128_compare(entry->virtual_account, virtual_account)) {
+    if (entry->day < since) {
       continue;
     }
 
-    for (refund = 0u; refund < nexus_data_list_length_get(history->refunds); refund++) {
-      const FaustusHistoryEntry *given = (const FaustusHistoryEntry *)nexus_data_list_at(history->refunds, refund);
+    for (other = 0u; other < from_count; other++) {
+      const FaustusHistoryEntry *from = (const FaustusHistoryEntry *)nexus_data_list_at(history->unexpected_from, other);
 
-      if (nexus_uint128_compare(given->id, entry->id)) {
-        amount -= given->amount;
+      if (nexus_uint128_compare(from->id, entry->id)) {
+        paid += from->amount;
+        own += nexus_uint128_compare(from->virtual_account, virtual_account) ? from->amount : 0;
       }
     }
 
-    spent += amount > 0 ? amount : 0;
+    for (other = 0u; other < nexus_data_list_length_get(history->refunds); other++) {
+      const FaustusHistoryEntry *given = (const FaustusHistoryEntry *)nexus_data_list_at(history->refunds, other);
+
+      if (nexus_uint128_compare(given->id, entry->id)) {
+        left -= given->amount;
+      }
+    }
+
+    if (own <= 0 || left <= 0) {
+      continue;
+    }
+
+    /* The account's share of what was not refunded; no larger than that, so it fits. */
+    is_exact = nexus_int128_multiply(nexus_int128_from_int64(left), nexus_int128_from_int64(own), &scaled);
+    NEXUS_PROGRAM_INVARIANT(is_exact, "faustus: a product of 64 bits left 128");
+
+    if (f_money_quotient_round(scaled, nexus_int128_from_int64(paid), &share) == FF_NONE) {
+      spent += share;
+    }
   }
 
   return spent;

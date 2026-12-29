@@ -145,7 +145,8 @@ struct FaustusHistory {
   const FaustusPeriodRule *rules;
   NexusDataList           *income;
   NexusDataList           *unexpected;
-  NexusDataList           *refunds; /* by the ID of the purchase */
+  NexusDataList           *unexpected_from; /* what each money line of those paid, under their ID */
+  NexusDataList           *refunds;         /* by the ID of the purchase */
   NexusDataList           *moves;
   NexusDataList           *payments;
 

@@ -2804,7 +2804,8 @@ extern FaustusAmount faustus_history_unmarked(const FaustusTransaction *transact
 
 /*
 Summary: what purchases marked unexpected took from a virtual account since a
-  day, less what of them was refunded.
+  day, less what of them was refunded. One paid from several counts for each
+  with its share of the money, and its refunds with the same share.
 */
 extern FaustusAmount faustus_history_unexpected_spent(const FaustusHistory *history, NexusUUID virtual_account, FaustusDay since);
 
