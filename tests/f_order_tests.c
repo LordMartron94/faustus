@@ -283,18 +283,24 @@ static void f_return_fee_test(void) {
   f_check_part(&books.states[2], 0, 500, 2500, 2500);
   f_check_part(&books.states[3], 0, 500, 0, 0);
 
-  /* Only what passes the agreed parts comes off the fee. */
+  /*
+  Only what passes the agreed parts comes off the fee. The ledger refunds no more than the purchase, so the second
+  return is raised by hand past what the agreed parts have left.
+  */
   books.entries[2].kind = FOE_RETURN;
-  F_CHECK(f_return(&books, 2u, 8200) == FF_NONE);
+  F_CHECK(f_return(&books, 2u, 8000) == FF_NONE);
+  books.lines[3][0].amount = 8200;
+  books.lines[3][1].amount = -8200;
+  F_CHECK(f_state(&books) == FF_NONE);
   f_check_part(&books.states[0], 0, 3000, 0, 0);
   f_check_part(&books.states[3], 0, 200, 300, 300);
 
   /* One of each: the covering one is dealt first, and the other takes what the parts have left. */
   books.entries[2].kind = FOE_RETURN_COVERS_FEES;
   F_CHECK(f_state(&books) == FF_NONE);
-  f_check_part(&books.states[0], 0, 3000, 0, 0);
+  f_check_part(&books.states[0], 0, 2700, 300, 300);
   f_check_part(&books.states[1], 0, 3000, 0, 0);
-  f_check_part(&books.states[2], 0, 2700, 300, 300);
+  f_check_part(&books.states[2], 0, 3000, 0, 0);
   f_check_part(&books.states[3], 0, 500, 0, 0);
 }
 
