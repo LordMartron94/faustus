@@ -341,12 +341,16 @@ transaction looks like a charge that should not have come.
 
 A card is a counted money account, so a purchase on it takes from its virtual
 account at once. A `FaustusCardRule` says which account pays it, on which days,
-and whether it is filled to a level in advance.
+and whether it is filled to a level in advance. A card collected afterwards may
+have a `closing`, a day a statement closed on: the collection then takes what
+was owed at the end of the last one before it, which `faustus_card_closing`
+gives, less what earlier collections moved onto the card since.
 
 ```c
 fault = faustus_card_check(&rule, &chart);
 fault = faustus_card_day(&rule, collected_through, &due); /* the expected transfer's day */
-owed  = faustus_card_owed(&rule, balances);               /* and its amount */
+fault = faustus_card_closing(&rule, due, &closed);        /* FAUSTUS_DAY_NONE without a statement */
+owed  = faustus_card_owed(&rule, balances, collected);    /* and its amount, from the balances then */
 fault = faustus_card_lines(&rule, balances, owed, day, lines, capacity, &count);
 over  = faustus_card_over(limits, limit_count, today, balance); /* a warning only */
 ```

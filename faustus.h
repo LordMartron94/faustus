@@ -1848,8 +1848,9 @@ Fields:
   level       0: collected afterwards; else filled to this much in advance
   closing     a day a statement closed on, the others at the collection's
     rhythm before and after it: a collection takes what was owed at the end of
-    the last one before it. FAUSTUS_DAY_NONE: it takes what is owed when it is
-    made. Not read when the card is filled in advance.
+    the last one before it. With FRU_MONTH_END only a closing on a month's last
+    day follows the month's end; another keeps its day. FAUSTUS_DAY_NONE: it
+    takes what is owed when it is made. Not read when the card is filled in advance.
 */
 typedef struct FaustusCardRule {
   NexusUUID       card;

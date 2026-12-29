@@ -100,6 +100,11 @@ FaustusFault faustus_card_closing(const FaustusCardRule *rule, FaustusDay due, F
     return FF_RHYTHM_INVALID;
   }
 
+  /* A statement need not close on a month's last day when its collection is on one: only a closing that is one says so. */
+  if (rhythm.unit == FRU_MONTH_END && date.day != nexus_time_month_days(date.year, date.month)) {
+    rhythm.unit = FRU_MONTHS;
+  }
+
   return f_period_number(&rhythm, due - 1, &number) && f_period_occurrence(&rhythm, number, out_day) ? FF_NONE : FF_OVERFLOW;
 }
 

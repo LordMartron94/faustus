@@ -235,6 +235,15 @@ static void f_statement_test(void) {
   F_CHECK(faustus_card_owed(&rule, balances, 4000) == 0);
   nexus_data_arena_release(&arena);
 
+  /* Collected at each month's end, a statement that closes on the 15th still closes on the 15th. */
+  rule                  = f_rule(0);
+  rule.collection.start = f_day("2027-01-31");
+  rule.collection.unit  = FRU_MONTH_END;
+  rule.closing          = f_day("2027-01-15");
+  F_CHECK(faustus_card_closing(&rule, f_day("2027-04-30"), &closing) == FF_NONE && closing == f_day("2027-04-15"));
+  rule.closing = f_day("2027-02-28");
+  F_CHECK(faustus_card_closing(&rule, f_day("2027-04-30"), &closing) == FF_NONE && closing == f_day("2027-03-31"));
+
   /* Filled in advance, there is no statement. */
   rule.level = 5000;
   F_CHECK(faustus_card_closing(&rule, f_day("2027-02-25"), &closing) == FF_NONE && closing == FAUSTUS_DAY_NONE);
