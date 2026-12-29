@@ -158,6 +158,11 @@ FaustusFault faustus_card_lines(const FaustusCardRule *rule, const FaustusBalanc
       continue;
     }
 
+    /* Only orders move what stands on Due later. */
+    if (nexus_uint128_compare(entry.virtual_account, faustus_ledger_due_later_id())) {
+      continue;
+    }
+
     share = faustus_balances_share(balances, rule->card, entry.virtual_account, rule->currency);
 
     if (share < 0) {

@@ -1932,7 +1932,8 @@ Summary: faustus_card_lines gives the lines of the transfer that pays or fills a
 Description:
   It takes from the virtual accounts whose share of the card is below zero, each
   no more than that; a smaller amount is split over them in proportion, and what
-  is beyond them all (filling in advance) comes from Unassigned. Two lines per
+  is beyond them all (filling in advance) comes from Unassigned. What stands on
+  Due later is not taken: only orders move it. Two lines per
   virtual account, the paying account's first, so no virtual account's total
   changes.
 Params:

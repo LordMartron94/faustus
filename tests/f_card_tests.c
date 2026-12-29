@@ -249,6 +249,33 @@ static void f_statement_test(void) {
   F_CHECK(faustus_card_closing(&rule, f_day("2027-02-25"), &closing) == FF_NONE && closing == FAUSTUS_DAY_NONE);
 }
 
+/* Only orders put money on Due later: a collection never moves it. */
+static void f_due_later_test(void) {
+  NexusDataArena   arena;
+  FaustusBalances *balances;
+  FaustusCardRule  rule = f_rule(0);
+  FaustusLine      lines[F_LINE_CAPACITY];
+  FaustusLine      ordered[2];
+  uint32           count = 0u;
+  uint32           index;
+
+  nexus_data_arena_initialize(&arena);
+  balances = f_balances(&arena);
+
+  f_purchase(balances, 2u, 3u, 3000);
+  ordered[0] = faustus_ledger_line_money(f_id(2u), faustus_ledger_due_later_id(), f_euro(), -1000, f_day("2027-01-10"));
+  ordered[1] = faustus_ledger_line_other(FAK_OUTSIDE, nexus_identity_uuid_nil(), nexus_identity_uuid_nil(), f_euro(), 1000);
+  f_add(balances, ordered, 2u);
+
+  F_CHECK(faustus_card_lines(&rule, balances, 4000, f_day("2027-01-25"), lines, F_LINE_CAPACITY, &count) == FF_NONE && count == 4u);
+
+  for (index = 0u; index < count; index++) {
+    F_CHECK(!nexus_uint128_compare(lines[index].virtual_account, faustus_ledger_due_later_id()));
+  }
+
+  nexus_data_arena_release(&arena);
+}
+
 int main(void) {
   f_day_test();
   f_afterwards_test();
@@ -257,6 +284,7 @@ int main(void) {
   f_statement_test();
   f_check_test();
   f_limit_test();
+  f_due_later_test();
 
   return 0;
 }
