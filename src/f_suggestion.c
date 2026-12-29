@@ -459,10 +459,13 @@ FaustusFault faustus_suggestion_repeated_moves(const FaustusHistory *history, Fa
     }
 
     for (sign = -1; !is_seen && sign <= 1; sign += 2) {
-      uint32        times = f_suggestion_nets(nets, sign, amounts);
+      uint32        times   = f_suggestion_nets(nets, sign, amounts);
+      NexusUUID     subject = sign > 0 ? move->into : move->from;
+      NexusUUID     from    = sign > 0 ? move->from : move->into;
       FaustusAmount middle;
 
-      if (times < FAUSTUS_SUGGESTION_MOVE_TIMES) {
+      /* Money moved back to Unassigned again and again is nothing to budget for. */
+      if (times < FAUSTUS_SUGGESTION_MOVE_TIMES || nexus_uint128_compare(subject, faustus_ledger_unassigned_id())) {
         continue;
       }
 
@@ -473,8 +476,7 @@ FaustusFault faustus_suggestion_repeated_moves(const FaustusHistory *history, Fa
         middle = amounts[(times / 2u) - 1u] + ((middle - amounts[(times / 2u) - 1u]) / 2);
       }
 
-      f_suggestion_add(&list, FSK_REPEATED_MOVE, sign > 0 ? move->into : move->from, sign > 0 ? move->from : move->into, middle,
-                       faustus_suggestion_state(latest, sign));
+      f_suggestion_add(&list, FSK_REPEATED_MOVE, subject, from, middle, faustus_suggestion_state(latest, sign));
     }
   }
 

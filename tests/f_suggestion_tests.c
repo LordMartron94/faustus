@@ -319,6 +319,37 @@ static void f_test_repeated(void) {
   nexus_data_arena_release(&arena);
 }
 
+/* Setting aside for an order and moving back to Unassigned are no moves to budget for. */
+static void f_test_repeated_left_out(void) {
+  static const FaustusDay days[3] = {F_OCTOBER, F_NOVEMBER, F_DECEMBER};
+
+  FaustusSuggestion out[F_CAPACITY_USED];
+  FaustusLine       lines[2];
+  NexusDataArena    arena;
+  FaustusHistory   *history;
+  uint32            index;
+
+  nexus_data_arena_initialize(&arena);
+  history = f_history(&arena);
+
+  for (index = 0u; index < 3u; index++) {
+    FaustusTransaction entry;
+
+    lines[0] = faustus_ledger_line_money(f_id(F_BANK), f_id(F_FUN), f_currency(), -5000, days[index]);
+    lines[1] = faustus_ledger_line_money(f_id(F_BANK), faustus_ledger_due_later_id(), f_currency(), 5000, days[index]);
+    faustus_ledger_transaction_init(&entry, f_id((uint8)(index + 1u)), days[index], lines, 2u);
+    F_CHECK(faustus_history_add(history, &entry) == FF_NONE);
+
+    lines[0] = faustus_ledger_line_money(f_id(F_BANK), f_id(F_GROCERIES), f_currency(), -700, days[index]);
+    lines[1] = faustus_ledger_line_money(f_id(F_BANK), faustus_ledger_unassigned_id(), f_currency(), 700, days[index]);
+    faustus_ledger_transaction_init(&entry, f_id((uint8)(index + 4u)), days[index], lines, 2u);
+    F_CHECK(faustus_history_add(history, &entry) == FF_NONE);
+  }
+
+  F_CHECK(f_repeated(history, out) == 0u);
+  nexus_data_arena_release(&arena);
+}
+
 static void f_test_shortfalls(void) {
   FaustusSuggestion out[F_CAPACITY_USED];
   FaustusForecast   forecast[4];
@@ -631,6 +662,7 @@ int main(void) {
   f_test_overspent_unassigned();
   f_test_idle();
   f_test_repeated();
+  f_test_repeated_left_out();
   f_test_shortfalls();
   f_test_debts();
   f_test_spotted();

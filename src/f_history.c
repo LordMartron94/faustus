@@ -43,11 +43,15 @@ static boolean f_history_amount_count(FaustusHistory *history, FaustusAmount amo
   return TRUE;
 }
 
-/* A move: what each virtual account it takes from lost, and where it went. */
+/*
+A move: what each virtual account it takes from lost, and where it went. Money set aside for an order, or given back
+from it, is not one.
+*/
 static FaustusFault f_history_move_add(FaustusHistory *history, const FaustusTransaction *transaction) {
   FaustusHistoryMove move;
   uint64             moved = 0u;
   uint32             index;
+  boolean            is_order;
 
   nexus_memory_object_clear(move);
   move.day = transaction->day;
@@ -69,7 +73,9 @@ static FaustusFault f_history_move_add(FaustusHistory *history, const FaustusTra
 
   move.amount = (FaustusAmount)moved;
 
-  if (move.amount <= 0 || nexus_uint128_compare(move.from, move.into)) {
+  is_order = nexus_uint128_compare(move.from, faustus_ledger_due_later_id()) || nexus_uint128_compare(move.into, faustus_ledger_due_later_id());
+
+  if (is_order || move.amount <= 0 || nexus_uint128_compare(move.from, move.into)) {
     return FF_NONE;
   }
 

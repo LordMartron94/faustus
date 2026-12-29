@@ -2814,7 +2814,8 @@ Summary: the moves the owner makes again and again: between the same two virtual
   accounts in 3 of the last 4 periods, the running one among them.
 Description:
   A period counts with its net between the two; the waterfall's moves are not the
-  owner's. `subject` receives, `other` gives, `amount` is the middle one of the
+  owner's. Money set aside for an order is no move here, and nothing is suggested
+  for Unassigned. `subject` receives, `other` gives, `amount` is the middle one of the
   periods' amounts, the mean of the two middle ones of four.
 Returns: FF_NONE, what faustus_period_containing says, or FF_CAPACITY with
   out_count saying how many there are.
