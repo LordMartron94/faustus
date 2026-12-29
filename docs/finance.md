@@ -213,7 +213,13 @@ The budget preview shows `before` beside `after`. A draft is a list of
 module keeps. `faustus_draft_lay` lays only what each edit changed over the rules
 as they are, gives the edits that fit as rule changes, in an order in which they
 can be made one by one, and marks the rest. `faustus_draft_forecast` looks ahead
-under those changes and the draft's assumptions. A change of start day is previewed with
+under those changes and the draft's assumptions. Unless an income is typed, a
+period receives what the income schedules expect, the running one also what was
+due since it started and is neither received nor skipped. With no income
+schedule it receives the history's average of a month
+(`faustus_history_income_monthly`, `income_monthly` of the books), the running
+one what has arrived when that is more. With none of these the view says
+`income_unknown` and no row lacks anything. A change of start day is previewed with
 `faustus_period_containing` on the longer list of period rules. A debt "what if"
 is `faustus_debt_project` with extra payments that are not saved.
 

@@ -305,9 +305,95 @@ static void f_draft_test_forecast(void) {
   nexus_data_arena_release(&arena);
 }
 
+/*
+Without an income schedule a period receives the history's average, and nothing is
+called short without one. Scheduled income due earlier in the running period is
+expected until it is received or skipped.
+*/
+static void f_draft_test_income(void) {
+  FaustusPeriodRule period = f_monthly();
+  FaustusLayer      layer;
+  FaustusBucket     bucket;
+  FaustusSchedule   pay;
+  FaustusCommitment commitment;
+  FaustusExpected   kept;
+
+  FaustusPeriodFigures now;
+  FaustusRules         rules;
+  FaustusDraftBooks    books;
+  FaustusDraftCase     tried;
+  FaustusDraftView     view;
+  NexusDataArena       arena;
+
+  nexus_data_arena_initialize(&arena);
+  nexus_memory_object_clear(rules);
+  layer.id           = f_id(F_LAYER);
+  layer.rank         = 1u;
+  bucket             = f_bucket(F_BUCKET, F_RENT, FBK_FIXED, 900).bucket;
+  rules.layers       = &layer;
+  rules.layer_count  = 1u;
+  rules.buckets      = &bucket;
+  rules.bucket_count = 1u;
+  rules.periods      = &period;
+  rules.period_count = 1u;
+  rules.currency     = f_eur();
+
+  nexus_memory_object_clear(now);
+  now.period.first = F_MARCH;
+  now.period.last  = F_APRIL - 1;
+  now.income       = 300;
+
+  nexus_memory_object_clear(books);
+  books.rules          = &rules;
+  books.now            = &now;
+  books.today          = F_MARCH + 27;
+  books.income_monthly = 1000;
+  nexus_memory_object_clear(tried);
+
+  F_CHECK(faustus_draft_forecast(&arena, &books, &tried, 2u, &view) == FF_NONE);
+  F_CHECK(!view.income_expected && !view.income_unknown);
+  F_CHECK(view.incomes[0] == 1000 && view.incomes[1] == 1000 && view.incomes[2] == 1000);
+
+  /* A one-off this period is not repeated. */
+  now.income = 10000;
+  F_CHECK(faustus_draft_forecast(&arena, &books, &tried, 2u, &view) == FF_NONE);
+  F_CHECK(view.incomes[0] == 10000 && view.incomes[1] == 1000);
+
+  now.income           = 0;
+  books.income_monthly = 0;
+  F_CHECK(faustus_draft_forecast(&arena, &books, &tried, 2u, &view) == FF_NONE);
+  F_CHECK(view.income_unknown && view.incomes[1] == 0);
+  F_CHECK(f_row(&view, 1u, F_RENT)->missing == 0 && f_row(&view, 2u, F_RENT)->missing == 0);
+
+  /* Pay of 1000 on the 25th, not entered three days later. */
+  pay        = f_schedule(F_PAY, F_MARCH + 24, 1000);
+  pay.income = TRUE;
+  nexus_memory_object_clear(commitment);
+  commitment.schedule    = &pay;
+  commitment.since       = F_MARCH;
+  books.commitments      = &commitment;
+  books.commitment_count = 1u;
+  F_CHECK(faustus_draft_forecast(&arena, &books, &tried, 1u, &view) == FF_NONE);
+  F_CHECK(view.income_expected && view.incomes[0] == 1000 && view.incomes[1] == 1000);
+
+  nexus_memory_object_clear(kept);
+  kept.schedule         = pay.id;
+  kept.due              = F_MARCH + 24;
+  kept.day              = F_MARCH + 24;
+  kept.amount           = 1000;
+  kept.skipped          = TRUE;
+  commitment.kept       = &kept;
+  commitment.kept_count = 1u;
+  F_CHECK(faustus_draft_forecast(&arena, &books, &tried, 1u, &view) == FF_NONE);
+  F_CHECK(view.incomes[0] == 0 && view.incomes[1] == 1000);
+
+  nexus_data_arena_release(&arena);
+}
+
 int main(void) {
   f_draft_test_lay();
   f_draft_test_forecast();
+  f_draft_test_income();
 
   return 0;
 }

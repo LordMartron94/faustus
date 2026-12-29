@@ -6,6 +6,8 @@ its rules and assumptions.
 
 #include <faustus.h>
 
+#include "./f_internal.h"
+
 /* The rule as `rules` have it; a goal is there when its account has a target or a leftover rule. */
 static FaustusRuleState f_draft_rule_get(const FaustusRules *rules, FaustusRuleKind kind, NexusUUID id) {
   FaustusRuleState state;
@@ -355,7 +357,8 @@ static uint32 f_draft_commitments(NexusDataArena *arena, const FaustusDraftBooks
 
 /*
 What the income schedules still bring in each of the periods + 1 periods from the
-running one, of which nothing before today is expected any more.
+running one. What was due earlier in the running period and is neither received
+nor skipped is still expected.
 */
 static FaustusFault f_draft_income_expected(NexusDataArena *arena, const FaustusDraftBooks *books, const FaustusCommitment *commitments, uint32 count,
                                             const FaustusPeriod *periods, uint32 period_count, FaustusAmount *out_incomes) {
@@ -364,7 +367,7 @@ static FaustusFault f_draft_income_expected(NexusDataArena *arena, const Faustus
   uint32       index;
 
   for (period = 0u; fault == FF_NONE && period < period_count; period++) {
-    FaustusDay first = period == 0u ? books->today : periods[period].first;
+    FaustusDay first = periods[period].first;
     FaustusDay last  = periods[period].last;
 
     out_incomes[period] = 0;
@@ -391,6 +394,20 @@ static FaustusFault f_draft_income_expected(NexusDataArena *arena, const Faustus
   }
 
   return fault;
+}
+
+/* What a period of the latest rule receives of an average of a month. */
+static FaustusFault f_draft_income_share(const FaustusDraftBooks *books, FaustusAmount monthly, FaustusAmount *out_share) {
+  const FaustusRhythm *rhythm = &books->rules->periods[books->rules->period_count - 1u].rhythm;
+  NexusInt128          scaled = nexus_int128_from_int64(0);
+  boolean              is_exact;
+
+  /* The product of two 64-bit numbers fits 128 bits. */
+  is_exact = nexus_int128_multiply(nexus_int128_from_int64(monthly),
+                                   nexus_int128_from_int64((int64)rhythm->every * f_period_units_a_year(FRU_MONTHS)), &scaled);
+  NEXUS_PROGRAM_INVARIANT(is_exact, "faustus: a product of 64 bits left 128");
+
+  return f_money_quotient_round(scaled, nexus_int128_from_int64(f_period_units_a_year(rhythm->unit)), out_share);
 }
 
 /* The targets of the last period's rules, each with the first period at whose end its account holds it. */
@@ -442,6 +459,7 @@ FaustusFault faustus_draft_forecast(NexusDataArena *arena, const FaustusDraftBoo
   uint32  row_count  = 0u;
   uint32  index;
   boolean is_expected = FALSE;
+  boolean is_unknown  = FALSE;
 
   nexus_memory_object_clear(*out_view);
 
@@ -480,10 +498,24 @@ FaustusFault faustus_draft_forecast(NexusDataArena *arena, const FaustusDraftBoo
       singles[index - 1u].amount = incomes[index];
     }
   } else {
-    coming = tried->income_typed ? tried->income : books->now->income;
+    is_unknown = !tried->income_typed && books->income_monthly <= 0;
+    coming     = tried->income_typed ? tried->income : 0;
+
+    if (!tried->income_typed && !is_unknown) {
+      fault = f_draft_income_share(books, books->income_monthly, &coming);
+
+      if (fault != FF_NONE) {
+        return fault;
+      }
+    }
 
     for (index = 0u; index <= periods; index++) {
       incomes[index] = coming;
+    }
+
+    /* The running period keeps what has already arrived when that is more. */
+    if (!tried->income_typed && books->now->income > coming) {
+      incomes[0] = books->now->income;
     }
   }
 
@@ -515,11 +547,16 @@ FaustusFault faustus_draft_forecast(NexusDataArena *arena, const FaustusDraftBoo
     return fault;
   }
 
+  for (index = 0u; is_unknown && index < row_count; index++) {
+    rows[index].missing = 0;
+  }
+
   out_view->rows            = rows;
   out_view->row_count       = row_count;
   out_view->incomes         = incomes;
   out_view->debts           = outlooks;
   out_view->income_expected = is_expected;
+  out_view->income_unknown  = is_unknown;
   f_draft_targets(arena, books, tried, stretches[periods].first, out_view);
 
   return FF_NONE;

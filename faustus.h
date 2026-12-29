@@ -2999,7 +2999,13 @@ typedef struct FaustusDraftDebt {
   FaustusCurrency currency;
 } FaustusDraftDebt;
 
-/* Summary: the books a draft is looked at over. */
+/*
+Summary: the books a draft is looked at over.
+Fields:
+  income_monthly  faustus_history_income_monthly's: what a period is taken to
+                  receive when no income is typed and no schedule brings any;
+                  0: not known
+*/
 typedef struct FaustusDraftBooks {
   const FaustusRules         *rules; /* the current ones */
   const FaustusPeriodFigures *now;   /* the running period's */
@@ -3008,6 +3014,7 @@ typedef struct FaustusDraftBooks {
   uint32                      commitment_count;
   uint32                      payment_count;
   FaustusDay                  today;
+  FaustusAmount               income_monthly;
 } FaustusDraftBooks;
 
 /*
@@ -3043,7 +3050,10 @@ Fields:
   debts            when each debt of the case is repaid, in its order
   targets          those of the last period's rules
   income_expected  the incomes come from the schedules; else they are typed, or,
-                   with no income schedule, what this period received
+                   with no income schedule, the average of the history, and for
+                   the running period what has arrived when that is more
+  income_unknown   there is no income to go by: none typed, scheduled or in the
+                   history. No row lacks anything then: a shortfall cannot be told
 */
 typedef struct FaustusDraftView {
   const FaustusForecast    *rows;
@@ -3053,6 +3063,7 @@ typedef struct FaustusDraftView {
   uint32                    row_count;
   uint32                    target_count;
   boolean                   income_expected;
+  boolean                   income_unknown;
 } FaustusDraftView;
 
 /*
@@ -3060,7 +3071,9 @@ Summary: faustus_draft_forecast looks ahead under a draft's rules and assumption
 Description:
   faustus_waterfall_forecast, with the assumptions in place: assumed schedule
   amounts; unless an income is typed, the expected income of the income schedules
-  that go to Unassigned; a debt's required payments ending once it is repaid, and
+  that go to Unassigned, in the running period with what was due since it started
+  and is neither received nor skipped, or without such a schedule the history's
+  average; a debt's required payments ending once it is repaid, and
   the assumed extra payments taken from their virtual account.
 Params: periods  how many coming periods follow the running one
 Returns: what faustus_waterfall_forecast, the schedules or the projection say.
