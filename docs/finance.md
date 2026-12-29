@@ -391,8 +391,8 @@ flagged void it returns `FF_ORDER_OVER` when the rest no longer holds.
 
 - A late fee is an ordinary expense on the pay-later account and a part of its
   own, due on its day.
-- A return (`FOE_RETURN`) takes the agreed parts, the last due first, and only
-  what is left of it takes late fees. One the owner says covers the fee
+- A return (`FOE_RETURN`) takes the agreed parts, the last due first; a refund
+  never exceeds the purchase, so it never reaches a late fee. One the owner says covers the fee
   (`FOE_RETURN_COVERS_FEES`) takes the parts due last first, fees among them,
   and is dealt before the others. The choice moves no money, so the caller
   stores it and passes it as the entry's kind.

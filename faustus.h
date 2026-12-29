@@ -1990,7 +1990,7 @@ typedef enum FaustusOrderEntryKind {
   FOE_SET_ASIDE,
   FOE_PAYMENT,
   FOE_FEE,                /* a late fee: an expense on the pay-later account, owed as a part of its own */
-  FOE_RETURN,             /* a refund of the purchase; it takes off the agreed parts, and only the excess off late fees */
+  FOE_RETURN,             /* a refund of the purchase; it takes off the agreed parts, never a late fee */
   FOE_RETURN_COVERS_FEES, /* a refund of the purchase that takes off the parts due last first, late fees among them */
 
   FOE_COUNT
