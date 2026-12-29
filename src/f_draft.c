@@ -547,7 +547,7 @@ FaustusFault faustus_draft_forecast(NexusDataArena *arena, const FaustusDraftBoo
     return fault;
   }
 
-  for (index = 0u; is_unknown && index < row_count; index++) {
+  for (index = 0u; is_unknown && rows != NULL && index < row_count; index++) {
     rows[index].missing = 0;
   }
 
