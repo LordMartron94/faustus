@@ -2504,6 +2504,57 @@ static NEXUS_MAYBE_UNUSED FaustusFault faustus_debt_check(FaustusAmount owed) {
 }
 
 /* ---------------------------------------------------------------------------- */
+/* THE NEXT BILL                                                                 */
+/* ---------------------------------------------------------------------------- */
+
+/* The fewest bills a forecast is made from, and the most it looks at: the latest ones. */
+#define FAUSTUS_FORECAST_LEAST 3u
+#define FAUSTUS_FORECAST_MOST  36u
+/* The largest bill, in the smallest unit of its currency, that a forecast takes. */
+#define FAUSTUS_FORECAST_AMOUNT_MOST ((FaustusAmount)1000000 * 1000000)
+
+/* Summary: how the next bill is read from the earlier ones. */
+typedef enum FaustusNextMethod {
+  FNM_MEDIAN_THREE, /* the middle of the last three; the one used until another does better */
+  FNM_LAST,         /* the last one */
+  FNM_MEDIAN_SIX,   /* the middle of the last six */
+  FNM_TREND         /* the Theil-Sen line through the last twelve, carried one bill on */
+} FaustusNextMethod;
+
+/*
+Summary: what the next bill is expected to be.
+Fields:
+  amount         at least one unit
+  typical_error  the median of how far the method was off on the bills it was
+                 tried on; 0 when scored is 0
+  scored         how many bills the methods were tried on, at most twelve
+*/
+typedef struct FaustusNext {
+  FaustusAmount     amount;
+  FaustusAmount     typical_error;
+  uint32            scored;
+  FaustusNextMethod method;
+} FaustusNext;
+
+/*
+Summary: faustus_forecast_next forecasts the typical next bill from earlier ones.
+Description:
+  Each method predicts each of the latest twelve bills from the bills before it
+  (those with at least FAUSTUS_FORECAST_LEAST before them). The middle of the last
+  three stands unless there are six or more such bills and another method's errors
+  add up to at least 10 percent less. A method that looks back further than there
+  are bills uses what there is. Halves round away from zero. It does not look for
+  seasons or one-off bills.
+Params:
+  bills  what was billed, each above zero, the oldest first, in one currency; only
+         the last FAUSTUS_FORECAST_MOST count
+Errors: a bill of zero or less is a programmer error (asserts).
+Returns: FALSE, leaving out_next alone, with fewer than FAUSTUS_FORECAST_LEAST
+  bills or with one above FAUSTUS_FORECAST_AMOUNT_MOST among those that count.
+*/
+extern boolean faustus_forecast_next(const FaustusAmount *bills, uint32 bill_count, FaustusNext *out_next);
+
+/* ---------------------------------------------------------------------------- */
 /* RUNWAY AND SUGGESTIONS (suggestions are outlined)                             */
 /* ---------------------------------------------------------------------------- */
 
@@ -2874,8 +2925,9 @@ extern boolean faustus_suggestion_schedule(const FaustusHistory *history, const 
 
 /*
 Summary: the new estimate when a schedule's settled amounts drift: the last three
-  settled occurrences all above or all below schedule->amount, their middle one
-  at least 2 percent from it. Only for an estimated schedule.
+  settled occurrences all above or all below schedule->amount, and what
+  faustus_forecast_next makes of all of them on that side too, at least 2 percent
+  from it. Only for an estimated schedule.
 Params:
   schedule  with the amount it expects now
   settled   its occurrences, in any order

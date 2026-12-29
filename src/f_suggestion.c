@@ -835,6 +835,52 @@ boolean faustus_suggestion_schedule(const FaustusHistory *history, const Faustus
 /* The estimate drifts when it is this part of it, or more, from what was paid. */
 #define FAUSTUS_SUGGESTION_DRIFT_PART 50
 
+/* What the forecaster makes of the settled occurrences, the oldest first; FALSE when it makes nothing. */
+static boolean f_suggestion_forecast(const FaustusExpected *settled, uint32 settled_count, FaustusAmount *out_amount) {
+  FaustusAmount bills[FAUSTUS_FORECAST_MOST];
+  FaustusDay    days[FAUSTUS_FORECAST_MOST];
+  FaustusNext   next;
+  uint32        found = 0u;
+  uint32        index;
+
+  for (index = 0u; index < settled_count; index++) {
+    const FaustusExpected *each    = &settled[index];
+    boolean                is_bill = !each->skipped && each->settled > 0 && faustus_schedule_lacking(each) <= 0;
+    uint32                 at;
+
+    if (!is_bill || (found == FAUSTUS_FORECAST_MOST && each->due < days[0])) {
+      continue;
+    }
+
+    /* A full list drops its oldest; then the bill goes in by its day. */
+    if (found == FAUSTUS_FORECAST_MOST) {
+      for (at = 1u; at < found; at++) {
+        bills[at - 1u] = bills[at];
+        days[at - 1u]  = days[at];
+      }
+
+      found--;
+    }
+
+    for (at = found; at > 0u && days[at - 1u] > each->due; at--) {
+      bills[at] = bills[at - 1u];
+      days[at]  = days[at - 1u];
+    }
+
+    bills[at] = each->settled;
+    days[at]  = each->due;
+    found++;
+  }
+
+  if (!faustus_forecast_next(bills, found, &next)) {
+    return FALSE;
+  }
+
+  *out_amount = next.amount;
+
+  return TRUE;
+}
+
 boolean faustus_suggestion_estimate(const FaustusSchedule *schedule, const FaustusExpected *settled, uint32 settled_count,
                                     FaustusAmount *out_amount) {
   const void   *last[FAUSTUS_SUGGESTION_PAYMENTS];
@@ -846,7 +892,7 @@ boolean faustus_suggestion_estimate(const FaustusSchedule *schedule, const Faust
   uint32 below = 0u;
   uint32 index;
 
-  FaustusAmount middle;
+  FaustusAmount forecast;
   FaustusAmount off;
 
   if (!schedule->estimated) {
@@ -877,14 +923,18 @@ boolean faustus_suggestion_estimate(const FaustusSchedule *schedule, const Faust
     return FALSE;
   }
 
-  middle = f_suggestion_middle(paid[0], paid[1], paid[2]);
-  off    = middle > schedule->amount ? middle - schedule->amount : schedule->amount - middle;
-
-  if (off < schedule->amount / FAUSTUS_SUGGESTION_DRIFT_PART) {
+  /* The forecast is over all of them, and must still be off to the side the last three are. */
+  if (!f_suggestion_forecast(settled, settled_count, &forecast)) {
     return FALSE;
   }
 
-  *out_amount = middle;
+  off = above == 0u ? schedule->amount - forecast : forecast - schedule->amount;
+
+  if (off <= 0 || off < schedule->amount / FAUSTUS_SUGGESTION_DRIFT_PART) {
+    return FALSE;
+  }
+
+  *out_amount = forecast;
 
   return TRUE;
 }
