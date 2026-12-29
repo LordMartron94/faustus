@@ -1,10 +1,10 @@
 /* Statements: what a money account held and what changed it over a stretch of days. */
 #include <nexus.h>
 
-#include <faustus.h>
+#include "../faustus.h"
 
 /* Summary: what a statement is drawn up from and into. */
-typedef struct FStatementDraft {
+typedef struct FaustusStatementDraft {
   NexusDataList *entries;
   NexusDataList *pending;
   NexusDataList *totals;
@@ -12,24 +12,13 @@ typedef struct FStatementDraft {
   NexusUUID       account;
   FaustusCurrency currency;
   FaustusPeriod   stretch;
-} FStatementDraft;
+} FaustusStatementDraft;
 
-/* Summary: adds to *sum; FALSE when it does not fit. */
-static boolean f_statement_add(FaustusAmount *sum, FaustusAmount amount) {
-  if (amount > 0 ? *sum > INT64_MAX_VAL - amount : *sum < INT64_MIN_VAL - amount) {
-    return FALSE;
-  }
-
-  *sum += amount;
-
-  return TRUE;
-}
-
-static boolean f_statement_is_own(const FStatementDraft *draft, const FaustusLine *line) {
+static boolean f_statement_is_own(const FaustusStatementDraft *draft, const FaustusLine *line) {
   return line->account_kind == FAK_MONEY && line->currency == draft->currency && nexus_uint128_compare(line->account, draft->account);
 }
 
-static boolean f_statement_total_add(FStatementDraft *draft, FaustusAccountKind kind, NexusUUID category, FaustusAmount amount) {
+static boolean f_statement_total_add(FaustusStatementDraft *draft, FaustusAccountKind kind, NexusUUID category, FaustusAmount amount) {
   FaustusStatementTotal made;
   uint_large            index;
 
@@ -37,7 +26,7 @@ static boolean f_statement_total_add(FStatementDraft *draft, FaustusAccountKind 
     FaustusStatementTotal *total = (FaustusStatementTotal *)nexus_data_list_at(draft->totals, index);
 
     if (total->kind == kind && nexus_uint128_compare(total->category, category)) {
-      return f_statement_add(&total->amount, amount);
+      return nexus_int64_add(total->amount, amount, &total->amount);
     }
   }
 
@@ -50,23 +39,64 @@ static boolean f_statement_total_add(FStatementDraft *draft, FaustusAccountKind 
 }
 
 /*
+Summary: gives what of the account's amount in a transaction went to other money
+  accounts, or came from them: what they took the other way, at most what the
+  lines that explain the amount leave over. A transfer with a fee stays one.
+*/
+static uint64 f_statement_transfer_get(const FaustusStatementDraft *draft, const FaustusTransaction *transaction, const FaustusPart *parts,
+                                       uint32 part_count) {
+  uint64 own   = 0u; /* the sums wrap as the ledger's zero sum does */
+  uint64 other = 0u;
+  uint64 left;
+  uint32 index;
+
+  for (index = 0u; index < transaction->line_count; index++) {
+    const FaustusLine *line = &transaction->lines[index];
+
+    if (f_statement_is_own(draft, line)) {
+      own += (uint64)line->amount;
+    } else if (line->account_kind == FAK_MONEY && line->currency == draft->currency) {
+      other += (uint64)line->amount;
+    }
+  }
+
+  /* Money that went the same way as the account's came from a third side, not from it. */
+  if (own == 0u || other == 0u || ((int64)own < 0) == ((int64)other < 0)) {
+    return 0u;
+  }
+
+  left = nexus_int64_magnitude((int64)own);
+
+  for (index = 0u; index < part_count; index++) {
+    left = left > parts[index].weight ? left - parts[index].weight : 0u;
+  }
+
+  return left < nexus_int64_magnitude((int64)other) ? left : nexus_int64_magnitude((int64)other);
+}
+
+/*
 Summary: counts an entry's amount under what the other side of its transaction
   was for. Where the entry is all the money of the transaction, each other line
   says its own amount; else the amount is split over those that explain it.
 */
-static FaustusFault f_statement_purpose_add(NexusDataArena *arena, FStatementDraft *draft, const FaustusTransaction *transaction,
+static FaustusFault f_statement_purpose_add(NexusDataArena *arena, FaustusStatementDraft *draft, const FaustusTransaction *transaction,
                                             FaustusAmount amount) {
-  uint_large          room    = (uint_large)transaction->line_count + 1u;
-  FaustusPart        *parts   = (FaustusPart *)nexus_data_arena_allocate(arena, room * NEXUS_SIZEOF(*parts));
-  FaustusAmount      *shares  = (FaustusAmount *)nexus_data_arena_allocate(arena, room * NEXUS_SIZEOF(*shares));
-  const FaustusLine **others  = (const FaustusLine **)nexus_data_arena_allocate(arena, room * NEXUS_SIZEOF(*others));
-  uint64              sum     = 0u; /* wraps as the ledger's zero sum does */
-  uint32              count   = 0u;
-  boolean             is_fine = TRUE;
-  boolean             is_exact;
-  uint32              index;
-  uint32              kept = 0u;
-  FaustusFault        fault;
+  uint_large          room   = (uint_large)transaction->line_count + 1u;
+  FaustusPart        *parts  = (FaustusPart *)nexus_data_arena_allocate(arena, room * NEXUS_SIZEOF(*parts));
+  FaustusAmount      *shares = (FaustusAmount *)nexus_data_arena_allocate(arena, room * NEXUS_SIZEOF(*shares));
+  const FaustusLine **others = (const FaustusLine **)nexus_data_arena_allocate(arena, room * NEXUS_SIZEOF(*others));
+
+  uint64 sum   = 0u; /* wraps as the ledger's zero sum does */
+  uint32 count = 0u;
+
+  boolean      is_fine = TRUE;
+  boolean      is_exact;
+  uint32       index;
+  uint32       kept = 0u;
+  FaustusFault fault;
+
+  uint64 moved; /* of the account's amount, what went to or came from other money accounts */
+  uint32 split;
 
   for (index = 0u; index < transaction->line_count; index++) {
     const FaustusLine *line = &transaction->lines[index];
@@ -105,12 +135,25 @@ static FaustusFault f_statement_purpose_add(NexusDataArena *arena, FStatementDra
     return f_statement_total_add(draft, FAK_MONEY, nexus_identity_uuid_nil(), amount) ? FF_NONE : FF_OVERFLOW;
   }
 
-  fault = faustus_money_apportion(amount, parts, kept, shares);
+  moved = f_statement_transfer_get(draft, transaction, parts, kept);
+  split = kept;
+
+  if (moved > 0u) {
+    parts[split].id     = nexus_identity_uuid_nil();
+    parts[split].weight = moved;
+    split++;
+  }
+
+  fault = faustus_money_apportion(amount, parts, split, shares);
 
   for (index = 0u; fault == FF_NONE && index < kept; index++) {
     if (!f_statement_total_add(draft, others[index]->account_kind, others[index]->category, shares[index])) {
       fault = FF_OVERFLOW;
     }
+  }
+
+  if (fault == FF_NONE && moved > 0u && !f_statement_total_add(draft, FAK_MONEY, nexus_identity_uuid_nil(), shares[kept])) {
+    fault = FF_OVERFLOW;
   }
 
   return fault;
@@ -120,8 +163,8 @@ static FaustusFault f_statement_purpose_add(NexusDataArena *arena, FStatementDra
 Summary: adds the entry a transaction makes on the day its first uncounted line
   moved, or the pending one; lines of later days are left to later calls.
 */
-static FaustusFault f_statement_transaction_add(NexusDataArena *arena, FStatementDraft *draft, const FaustusTransaction *transaction, uint32 number,
-                                                FaustusStatement *out_statement) {
+static FaustusFault f_statement_transaction_add(NexusDataArena *arena, FaustusStatementDraft *draft, const FaustusTransaction *transaction,
+                                                uint32 number, FaustusStatement *out_statement) {
   FaustusStatementEntry pending = {0, 0, 0, 0, TRUE};
   uint32                index;
   uint32                other;
@@ -142,7 +185,7 @@ static FaustusFault f_statement_transaction_add(NexusDataArena *arena, FStatemen
     if (line->moved == FAUSTUS_DAY_NONE || line->moved > draft->stretch.last) {
       pending.checked = FALSE;
 
-      if (transaction->day <= draft->stretch.last && !f_statement_add(&pending.amount, line->amount)) {
+      if (transaction->day <= draft->stretch.last && !nexus_int64_add(pending.amount, line->amount, &pending.amount)) {
         return FF_OVERFLOW;
       }
 
@@ -165,7 +208,7 @@ static FaustusFault f_statement_transaction_add(NexusDataArena *arena, FStatemen
       const FaustusLine *same = &transaction->lines[other];
 
       if (f_statement_is_own(draft, same) && same->moved == line->moved) {
-        if (!f_statement_add(&entry.amount, same->amount)) {
+        if (!nexus_int64_add(entry.amount, same->amount, &entry.amount)) {
           return FF_OVERFLOW;
         }
 
@@ -174,7 +217,7 @@ static FaustusFault f_statement_transaction_add(NexusDataArena *arena, FStatemen
     }
 
     if (entry.day < draft->stretch.first) {
-      if (!f_statement_add(&out_statement->opening, entry.amount)) {
+      if (!nexus_int64_add(out_statement->opening, entry.amount, &out_statement->opening)) {
         return FF_OVERFLOW;
       }
 
@@ -218,21 +261,12 @@ static int32 f_statement_entry_compare(const void *left, const void *right, void
   return first->transaction < second->transaction ? -1 : 1;
 }
 
-static void f_statement_sort(NexusDataList *entries) {
-  if (nexus_data_list_length_get(entries) > 1u) {
-    NexusDataArray order =
-        nexus_data_array_view_create(nexus_data_list_at(entries, 0u), NEXUS_SIZEOF(FaustusStatementEntry), nexus_data_list_length_get(entries));
-
-    nexus_data_array_sort(&order, f_statement_entry_compare, NULL);
-  }
-}
-
 FaustusFault faustus_statement_account(NexusDataArena *arena, const FaustusTransaction *transactions, uint32 transaction_count, NexusUUID account,
                                        FaustusCurrency currency, FaustusPeriod stretch, FaustusStatement *out_statement) {
-  FaustusStatement statement;
-  FStatementDraft  draft;
-  FaustusAmount    balance;
-  uint32           index;
+  FaustusStatement      statement;
+  FaustusStatementDraft draft;
+  FaustusAmount         balance;
+  uint32                index;
 
   nexus_memory_object_clear(statement);
   draft.entries  = nexus_data_list_create_in_arena(arena, NEXUS_SIZEOF(FaustusStatementEntry), 16u);
@@ -256,8 +290,8 @@ FaustusFault faustus_statement_account(NexusDataArena *arena, const FaustusTrans
     }
   }
 
-  f_statement_sort(draft.entries);
-  f_statement_sort(draft.pending);
+  nexus_data_list_sort(draft.entries, f_statement_entry_compare, NULL);
+  nexus_data_list_sort(draft.pending, f_statement_entry_compare, NULL);
 
   statement.entry_count   = (uint32)nexus_data_list_length_get(draft.entries);
   statement.pending_count = (uint32)nexus_data_list_length_get(draft.pending);
@@ -266,8 +300,9 @@ FaustusFault faustus_statement_account(NexusDataArena *arena, const FaustusTrans
 
   for (index = 0u; index < statement.entry_count; index++) {
     FaustusStatementEntry *entry = (FaustusStatementEntry *)nexus_data_list_at(draft.entries, index);
+    FaustusAmount         *sum   = entry->amount > 0 ? &statement.received : &statement.paid;
 
-    if (!f_statement_add(&balance, entry->amount) || !f_statement_add(entry->amount > 0 ? &statement.received : &statement.paid, entry->amount)) {
+    if (!nexus_int64_add(balance, entry->amount, &balance) || !nexus_int64_add(*sum, entry->amount, sum)) {
       return FF_OVERFLOW;
     }
 

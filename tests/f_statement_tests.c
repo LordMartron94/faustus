@@ -166,6 +166,31 @@ static void f_without_check(FBooks *books) {
   F_CHECK(faustus_balances_counted(balances, books->euro) == 318500);
 }
 
+/*
+A transfer with a fee paid on top: 100 to cash and 2 of fee, both off the
+current account. The transfer stays a transfer on the statement that pays it.
+*/
+static void f_transfer_fee_check(FBooks *books) {
+  FaustusLine      lines[3];
+  FaustusStatement statement;
+  NexusUUID        fee = f_id(7);
+
+  books->line_count = 0u;
+  books->count      = 0u;
+
+  lines[0] = faustus_ledger_line_money(books->current, books->unassigned, books->euro, -10200, F_FIRST + 1);
+  lines[1] = faustus_ledger_line_money(books->cash, books->unassigned, books->euro, 10000, F_FIRST + 1);
+  lines[2] = f_outside(books, fee, 200);
+  f_write(books, F_FIRST + 1, lines, 3u);
+
+  statement = f_statement(books, books->current);
+  F_CHECK(f_total(&statement, FAK_OUTSIDE, fee) == -200);
+  F_CHECK(f_total(&statement, FAK_MONEY, nexus_identity_uuid_nil()) == -10000);
+
+  statement = f_statement(books, books->cash);
+  F_CHECK(statement.total_count == 1u && f_total(&statement, FAK_MONEY, nexus_identity_uuid_nil()) == 10000);
+}
+
 int main(void) {
   FBooks books;
 
@@ -173,6 +198,7 @@ int main(void) {
   f_entries_check(&books);
   f_totals_check(&books);
   f_without_check(&books);
+  f_transfer_fee_check(&books);
   nexus_data_arena_release(&books.arena);
 
   return 0;

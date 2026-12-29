@@ -2317,7 +2317,8 @@ Description:
   entry, on the day its money moved: no entry can be left out. One that leaves it
   as it was, such as a move between virtual accounts, and a void one are none.
   A purchase paid from several accounts splits its categories between them in
-  proportion (faustus_money_apportion).
+  proportion (faustus_money_apportion). What a transfer with a fee moved to
+  another account is counted as moved, the fee under its category.
 Params:
   transactions   all of the owner's, in the order they were entered
   stretch        both ends included
