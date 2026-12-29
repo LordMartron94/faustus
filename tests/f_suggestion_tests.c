@@ -652,6 +652,12 @@ static void f_test_buckets(void) {
   F_CHECK(nexus_identity_uuid_is_nil(changed[0].id) && changed[0].kind == FBK_FIXED && changed[0].amount == 5000);
   F_CHECK(nexus_uint128_compare(changed[0].layer, layers[0].id) && nexus_uint128_compare(changed[0].virtual_account, f_id(F_CAR)));
 
+  /* A later layer without a bucket is not the last one: it would take what is free with it. */
+  layers[1].rank          = 3u;
+  budget.buckets[0].layer = layers[0].id;
+  F_CHECK(faustus_suggestion_buckets(&budget.rules, &suggestion, changed) == 1u);
+  F_CHECK(nexus_uint128_compare(changed[0].layer, layers[0].id));
+
   budget.rules.layer_count = 0u;
   F_CHECK(faustus_suggestion_buckets(&budget.rules, &suggestion, changed) == 0u);
   nexus_data_arena_release(&arena);

@@ -2899,8 +2899,9 @@ static NEXUS_MAYBE_UNUSED boolean faustus_suggestion_buffer_target(FaustusAmount
 Summary: the fixed amounts a draft changes for a repeated move or a shortfall.
 Description:
   The fixed bucket without an own period that feeds `subject` asks `amount`
-  more; without one, a new bucket (id nil) in the last layer. Then the one that
-  feeds `other`, when there is one, asks `amount` less, not below zero.
+  more; without one, a new bucket (id nil) in the last layer that has a bucket,
+  or the last of all while none has one. Then the one that feeds `other`, when
+  there is one, asks `amount` less, not below zero.
 Returns: how many buckets out_buckets holds; 0 when the rules have no layer to
   add one to.
 */

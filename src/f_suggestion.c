@@ -889,6 +889,36 @@ boolean faustus_suggestion_estimate(const FaustusSchedule *schedule, const Faust
   return TRUE;
 }
 
+/*
+The last layer with a bucket, which is what Free to spend is read from, or the last of all while none has one; NULL
+without a layer.
+*/
+static const FaustusLayer *f_suggestion_layer(const FaustusRules *rules) {
+  const FaustusLayer *last      = NULL;
+  boolean             is_filled = FALSE;
+  uint32              index;
+  uint32              bucket;
+
+  for (index = 0u; index < rules->layer_count; index++) {
+    const FaustusLayer *layer     = &rules->layers[index];
+    boolean             has_one   = FALSE;
+    boolean             is_better = FALSE;
+
+    for (bucket = 0u; !has_one && bucket < rules->bucket_count; bucket++) {
+      has_one = nexus_uint128_compare(rules->buckets[bucket].layer, layer->id);
+    }
+
+    is_better = last == NULL || (has_one && !is_filled) || (has_one == is_filled && layer->rank > last->rank);
+
+    if (is_better) {
+      last      = layer;
+      is_filled = has_one;
+    }
+  }
+
+  return last;
+}
+
 /* The fixed bucket without an own period that feeds the account; NULL when there is none. */
 static const FaustusBucket *f_suggestion_bucket(const FaustusRules *rules, NexusUUID virtual_account) {
   uint32 index;
@@ -908,16 +938,12 @@ uint32 faustus_suggestion_buckets(const FaustusRules *rules, const FaustusSugges
                                   FaustusBucket out_buckets[FAUSTUS_SUGGESTION_BUCKETS]) {
   const FaustusBucket *raised  = f_suggestion_bucket(rules, suggestion->subject);
   const FaustusBucket *lowered = f_suggestion_bucket(rules, suggestion->other);
-  const FaustusLayer  *last    = NULL;
-  uint32               index;
 
   if (raised != NULL) {
     out_buckets[0] = *raised;
     out_buckets[0].amount += suggestion->amount;
   } else {
-    for (index = 0u; index < rules->layer_count; index++) {
-      last = last == NULL || rules->layers[index].rank > last->rank ? &rules->layers[index] : last;
-    }
+    const FaustusLayer *last = f_suggestion_layer(rules);
 
     if (last == NULL) {
       return 0u;
