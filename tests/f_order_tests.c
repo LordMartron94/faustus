@@ -275,6 +275,17 @@ static void f_void_refused_test(void) {
 
   books.transactions[1].flags = FAUSTUS_TRANSACTION_VOID;
   F_CHECK(f_state(&books) == FF_ORDER_OVER);
+
+  /* What was paid back to another account keeps the payment it gave back from being made void. */
+  f_books_init(&books);
+  f_buy(&books, TRUE);
+  (void)f_pay(&books, 3000);
+  F_CHECK(f_return(&books, 1u, 3000) == FF_NONE);
+  books.transactions[1].flags = FAUSTUS_TRANSACTION_VOID;
+  F_CHECK(f_state(&books) == FF_ORDER_OVER);
+
+  books.transactions[2].flags = FAUSTUS_TRANSACTION_VOID;
+  F_CHECK(f_state(&books) == FF_NONE && books.state.owed == 9000);
 }
 
 /* Only what is unset is a bill. */

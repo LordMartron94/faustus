@@ -2,17 +2,6 @@
 
 #include "../faustus.h"
 
-/* Adds an amount that is not below zero; FALSE when the sum leaves 64 bits. */
-static boolean f_order_add(FaustusAmount *total, FaustusAmount amount) {
-  if (amount > INT64_MAX_VAL - *total) {
-    return FALSE;
-  }
-
-  *total += amount;
-
-  return TRUE;
-}
-
 /*
 What a transaction's lines in the order's currency add up to on the pay-later account, or on Due later.
 The ledger's check keeps a transaction's amounts far inside 64 bits.
@@ -32,6 +21,22 @@ static FaustusAmount f_order_sum(const FaustusOrder *order, const FaustusTransac
     }
 
     if (is_counted) {
+      sum += line->amount;
+    }
+  }
+
+  return sum;
+}
+
+/* What a refund's lines pay back to money accounts other than the pay-later one. */
+static FaustusAmount f_order_paid_back(const FaustusOrder *order, const FaustusTransaction *refund) {
+  FaustusAmount sum = 0;
+  uint32        index;
+
+  for (index = 0u; index < refund->line_count; index++) {
+    const FaustusLine *line = &refund->lines[index];
+
+    if (line->account_kind == FAK_MONEY && !nexus_uint128_compare(line->account, order->account)) {
       sum += line->amount;
     }
   }
@@ -93,7 +98,7 @@ FaustusFault faustus_order_parts_check(const FaustusOrderPart *parts, uint32 par
   uint32        index;
 
   for (index = 0u; index < part_count; index++) {
-    if (parts[index].amount <= 0 || parts[index].due < day || !f_order_add(&sum, parts[index].amount)) {
+    if (parts[index].amount <= 0 || parts[index].due < day || !nexus_int64_add(sum, parts[index].amount, &sum)) {
       return FF_ORDER_PARTS;
     }
   }
@@ -107,6 +112,7 @@ FaustusFault faustus_order_state(const FaustusOrder *order, const FaustusOrderPa
   FaustusOrderState state       = {0, 0, 0, 0, 0, 0};
   FaustusAmount     due_later   = 0; /* what the lines on Due later add up to */
   FaustusAmount     planned     = 0;
+  FaustusAmount     paid_back   = 0; /* by returns, to other accounts */
   boolean           is_bought   = FALSE;
   boolean           is_followed = FALSE; /* some other transaction of it counts */
   uint32            fee_count   = 0u;
@@ -131,17 +137,18 @@ FaustusFault faustus_order_state(const FaustusOrder *order, const FaustusOrderPa
 
     switch (entries[index].kind) {
     case FOE_PURCHASE:
-      is_added = f_order_add(&state.total, -amount);
+      is_added = nexus_int64_add(state.total, -amount, &state.total);
       break;
     case FOE_FEE:
-      is_added = f_order_add(&state.fees, -amount);
+      is_added = nexus_int64_add(state.fees, -amount, &state.fees);
       fee_count++;
       break;
     case FOE_PAYMENT:
-      is_added = f_order_add(&state.paid, amount);
+      is_added = nexus_int64_add(state.paid, amount, &state.paid);
       break;
     case FOE_RETURN:
-      is_added = f_order_add(&state.returned, amount);
+      is_added = nexus_int64_add(state.returned, amount, &state.returned);
+      paid_back += f_order_paid_back(order, transaction);
       break;
     case FOE_SET_ASIDE:
       break;
@@ -157,7 +164,7 @@ FaustusFault faustus_order_state(const FaustusOrder *order, const FaustusOrderPa
 
   state.owed = state.total;
 
-  if (!f_order_add(&state.owed, state.fees)) {
+  if (!nexus_int64_add(state.owed, state.fees, &state.owed)) {
     return FF_OVERFLOW;
   }
 
@@ -168,13 +175,13 @@ FaustusFault faustus_order_state(const FaustusOrder *order, const FaustusOrderPa
   state.owed -= state.paid + state.returned;
   state.unset = -due_later;
 
-  if (state.unset < 0 || state.unset > state.owed || (!is_bought && is_followed)) {
+  if (state.unset < 0 || state.unset > state.owed || (!is_bought && is_followed) || paid_back > state.paid) {
     return FF_ORDER_OVER;
   }
 
   if (is_bought) {
     for (index = 0u; index < part_count; index++) {
-      if (parts[index].amount <= 0 || !f_order_add(&planned, parts[index].amount)) {
+      if (parts[index].amount <= 0 || !nexus_int64_add(planned, parts[index].amount, &planned)) {
         return FF_ORDER_PARTS;
       }
     }
@@ -278,25 +285,16 @@ FaustusFault faustus_order_pay_lines(const FaustusOrder *order, const FaustusAcc
 }
 
 /* What refunds that count have paid back to accounts other than the pay-later one. */
-static FaustusAmount f_order_paid_back(const FaustusOrder *order, const FaustusTransaction *purchase, const FaustusTransaction *linked,
-                                       uint32 linked_count) {
+static FaustusAmount f_order_refunds_paid_back(const FaustusOrder *order, const FaustusTransaction *purchase, const FaustusTransaction *linked,
+                                               uint32 linked_count) {
   FaustusAmount sum = 0;
   uint32        other;
-  uint32        index;
 
   for (other = 0u; other < linked_count; other++) {
     const FaustusTransaction *earlier = &linked[other];
 
-    if ((earlier->flags & FAUSTUS_TRANSACTION_VOID) != 0u || !nexus_uint128_compare(earlier->refunds, purchase->id)) {
-      continue;
-    }
-
-    for (index = 0u; index < earlier->line_count; index++) {
-      const FaustusLine *line = &earlier->lines[index];
-
-      if (line->account_kind == FAK_MONEY && !nexus_uint128_compare(line->account, order->account)) {
-        sum += line->amount;
-      }
+    if ((earlier->flags & FAUSTUS_TRANSACTION_VOID) == 0u && nexus_uint128_compare(earlier->refunds, purchase->id)) {
+      sum += f_order_paid_back(order, earlier);
     }
   }
 
@@ -324,7 +322,7 @@ FaustusFault faustus_order_return_lines(const FaustusOrder *order, const Faustus
 
   NEXUS_PROGRAM_PRECONDITION(amount > 0, "faustus: a refund is of an amount above zero");
 
-  if (amount > (is_taken_off ? state->owed : state->paid - f_order_paid_back(order, purchase, linked, linked_count))) {
+  if (amount > (is_taken_off ? state->owed : state->paid - f_order_refunds_paid_back(order, purchase, linked, linked_count))) {
     return FF_ORDER_OVER;
   }
 

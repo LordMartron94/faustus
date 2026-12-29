@@ -2061,9 +2061,9 @@ Params:
   out_count  out; how many there are, or are needed
 Returns: FF_NONE, or a fault (Errors).
 Errors: returns FF_ORDER_PARTS when the parts do not add up to the purchase,
-  FF_ORDER_OVER when more is paid or returned than was owed or what is unset is
-  below zero or above what is owed (the gate of voiding one of its
-  transactions), FF_OVERFLOW, or FF_CAPACITY with out_state filled.
+  FF_ORDER_OVER when more is paid or returned than was owed, more was paid back
+  to other accounts than is paid, or what is unset is below zero or above what
+  is owed (the gate of voiding one of its transactions), FF_OVERFLOW, or FF_CAPACITY with out_state filled.
 */
 extern FaustusFault faustus_order_state(const FaustusOrder *order, const FaustusOrderPart *parts, uint32 part_count, const FaustusOrderEntry *entries,
                                         uint32 entry_count, FaustusOrderState *out_state, FaustusOrderPartState *out_parts, uint32 capacity,
