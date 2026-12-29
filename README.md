@@ -2,7 +2,8 @@
 
 Faustus is a finance library: the rules of personal finance, and financial
 forecasting. [How a caller uses the finance rules](docs/finance.md): the ledger, budget periods and the waterfall,
-schedules, cards, wealth, debts, runway, suggestions and reports. The forecast below is the part Python reaches. Its
+schedules, cards, wealth, debts, runway, suggestions and reports.
+`faustus_forecast_next` forecasts the typical next bill from earlier ones. The forecast below is the part Python reaches. Its
 handwritten C interface is [faustus.h](faustus.h); its handwritten Python package lives in [python](python).
 The runtime dependencies are Nexus, Echo, and Blaze. No binding generator,
 Python development headers, or NumPy dependency is required.

@@ -2526,7 +2526,8 @@ Summary: what the next bill is expected to be.
 Fields:
   amount         at least one unit
   typical_error  the median of how far the method was off on the bills it was
-                 tried on; 0 when scored is 0
+                 tried on, so half of them were off by no more; it says something
+                 only when scored is above 0, which takes four bills
   scored         how many bills the methods were tried on, at most twelve
 */
 typedef struct FaustusNext {
@@ -2544,10 +2545,11 @@ Description:
   three stands unless there are six or more such bills and another method's errors
   add up to at least 10 percent less. A method that looks back further than there
   are bills uses what there is. Halves round away from zero. It does not look for
-  seasons or one-off bills.
+  seasons or one-off bills. A maximum, and which bills count after the caller
+  changed its own estimate, are the caller's to apply.
 Params:
-  bills  what was billed, each above zero, the oldest first, in one currency; only
-         the last FAUSTUS_FORECAST_MOST count
+  bills  what was billed, in the smallest unit of one currency, each above zero,
+         the oldest first; only the last FAUSTUS_FORECAST_MOST count
 Errors: a bill of zero or less is a programmer error (asserts).
 Returns: FALSE, leaving out_next alone, with fewer than FAUSTUS_FORECAST_LEAST
   bills or with one above FAUSTUS_FORECAST_AMOUNT_MOST among those that count.
