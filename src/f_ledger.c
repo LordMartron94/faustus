@@ -165,6 +165,20 @@ static FaustusFault f_ledger_line_check(const FaustusChart *chart, const Faustus
     return FF_ESTIMATE_MISPLACED;
   }
 
+  if (line->billed_amount != 0 || line->billed_currency != FAUSTUS_CURRENCY_NONE) {
+    boolean is_money_of_another =
+        line->account_kind == FAK_MONEY && line->billed_currency != FAUSTUS_CURRENCY_NONE && line->billed_currency != line->currency;
+    boolean is_same_way = line->billed_amount != 0 && (line->billed_amount < 0) == (line->amount < 0);
+
+    if (!is_money_of_another || !is_same_way) {
+      return FF_BILLED_MISPLACED;
+    }
+
+    if (!f_money_digits_find(line->billed_currency, &digits)) {
+      return FF_CURRENCY_UNKNOWN;
+    }
+  }
+
   return FF_NONE;
 }
 
@@ -339,8 +353,10 @@ static boolean f_ledger_is_unchanged(const FaustusTransaction *before, const Fau
                             nexus_uint128_compare(old->category, line->category);
     boolean is_same_figures =
         old->amount == line->amount && old->quantity == line->quantity && old->currency == line->currency && old->account_kind == line->account_kind;
+    boolean is_same_bill = old->billed_amount == line->billed_amount && old->billed_currency == line->billed_currency;
 
-    if (!is_same_names || !is_same_figures || (line->flags & ~line_marks) != line_flags || (!is_ticked && old->moved != line->moved)) {
+    if (!is_same_names || !is_same_figures || !is_same_bill || (line->flags & ~line_marks) != line_flags ||
+        (!is_ticked && old->moved != line->moved)) {
       return FALSE;
     }
   }

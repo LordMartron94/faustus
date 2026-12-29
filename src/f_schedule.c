@@ -256,6 +256,7 @@ FaustusAmount faustus_schedule_paid(const FaustusSchedule *schedule, const Faust
 
   for (index = 0u; index < transaction->line_count; index++) {
     const FaustusLine *line = &transaction->lines[index];
+    FaustusAmount      amount;
 
     /* A debt's interest is a line of its own, against the debt: only what repays it counts as received. */
     if (schedule->repays && line->account_kind == FAK_DEBT && line->currency == schedule->currency &&
@@ -265,15 +266,24 @@ FaustusAmount faustus_schedule_paid(const FaustusSchedule *schedule, const Faust
       received += repaid > 0 ? repaid : 0;
     }
 
-    if (line->account_kind != FAK_MONEY || line->currency != schedule->currency) {
+    if (line->account_kind != FAK_MONEY) {
+      continue;
+    }
+
+    /* A line of another currency pays what its bill said, when that is the schedule's currency. */
+    if (line->currency == schedule->currency) {
+      amount = line->amount;
+    } else if (line->billed_currency == schedule->currency) {
+      amount = line->billed_amount;
+    } else {
       continue;
     }
 
     /* The ledger's amounts fit 64 bits added up per account (faustus_ledger_transaction_check). */
     if (nexus_uint128_compare(line->account, schedule->account)) {
-      paid += schedule->income ? line->amount : -line->amount;
+      paid += schedule->income ? amount : -amount;
     } else if (is_transfer && nexus_uint128_compare(line->account, schedule->to_account)) {
-      received += line->amount;
+      received += amount;
     }
   }
 

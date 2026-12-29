@@ -163,6 +163,8 @@ typedef enum FaustusFault {
   FF_ORDER_PARTS, /* the parts of an order do not add up to its price, or one is due before it was bought */
   FF_ORDER_OVER,  /* more paid, set aside or returned than an order has for it */
 
+  FF_BILLED_MISPLACED, /* a billed amount that is not another currency's, on money, in the direction of the line */
+
   FF_COUNT
 } FaustusFault;
 
@@ -381,6 +383,12 @@ Fields:
                    debit of a purchase; FAUSTUS_DAY_NONE while it has not. Every
                    other line: FAUSTUS_DAY_NONE, and it counts from the
                    transaction's day
+  billed_amount    FAK_MONEY only: what the bill said, when it was in another
+                   currency than the account's, with the sign of amount; 0 for
+                   none. amount is what the account loses or gets, and stays an
+                   estimate (FAUSTUS_LINE_ESTIMATED) until it is known
+  billed_currency  the currency of billed_amount; FAUSTUS_CURRENCY_NONE when
+                   there is none
 */
 typedef struct FaustusLine {
   NexusUUID account;
@@ -393,6 +401,9 @@ typedef struct FaustusLine {
   FaustusCurrency    currency;
   FaustusAccountKind account_kind;
   uint32             flags;
+
+  FaustusAmount   billed_amount;
+  FaustusCurrency billed_currency;
 } FaustusLine;
 
 /* Summary: a transaction's flags, or'ed together in FaustusTransaction.flags. */
@@ -469,6 +480,9 @@ static NEXUS_MAYBE_UNUSED FaustusLine faustus_ledger_line_money(NexusUUID accoun
   line.account_kind = FAK_MONEY;
   line.flags        = 0u;
 
+  line.billed_amount   = 0;
+  line.billed_currency = FAUSTUS_CURRENCY_NONE;
+
   return line;
 }
 
@@ -494,6 +508,9 @@ static NEXUS_MAYBE_UNUSED FaustusLine faustus_ledger_line_other(FaustusAccountKi
   line.currency     = currency;
   line.account_kind = kind;
   line.flags        = 0u;
+
+  line.billed_amount   = 0;
+  line.billed_currency = FAUSTUS_CURRENCY_NONE;
 
   return line;
 }
@@ -1670,7 +1687,8 @@ extern FaustusFault faustus_schedule_lines(const FaustusSchedule *schedule, cons
 Summary: faustus_schedule_paid gives how much a transaction pays of a schedule:
   what its money lines on the schedule's account say, in its currency and
   direction (and into to_account for a transfer); 0 when it does not fit, a void
-  one among them.
+  one among them. A line of another currency counts with its billed_amount when
+  that is in the schedule's.
 */
 extern FaustusAmount faustus_schedule_paid(const FaustusSchedule *schedule, const FaustusTransaction *transaction);
 

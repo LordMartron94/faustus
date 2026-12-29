@@ -147,6 +147,42 @@ static void f_estimate_check(void) {
   F_CHECK(faustus_ledger_change_check(&shop.chart, &shop.purchase, &after, F_TODAY, NULL) == FF_NONE);
 }
 
+static void f_billed_check(void) {
+  FShop              shop;
+  FaustusLine        ticked[3];
+  FaustusTransaction after;
+  FaustusCurrency    dollar;
+
+  f_shop_make(&shop);
+  F_CHECK(faustus_money_currency_parse("USD", &dollar));
+  shop.lines[0].billed_amount   = -2500;
+  shop.lines[0].billed_currency = dollar;
+  shop.lines[0].flags           = FAUSTUS_LINE_ESTIMATED;
+  F_CHECK(f_new_check(&shop) == FF_NONE);
+
+  /* Another currency than the money's, the same way, and only on money. */
+  shop.lines[0].billed_amount = 2500;
+  F_CHECK(f_new_check(&shop) == FF_BILLED_MISPLACED);
+  shop.lines[0].billed_amount   = -2500;
+  shop.lines[0].billed_currency = shop.euro;
+  F_CHECK(f_new_check(&shop) == FF_BILLED_MISPLACED);
+  shop.lines[0].billed_currency = FAUSTUS_CURRENCY_NONE;
+  F_CHECK(f_new_check(&shop) == FF_BILLED_MISPLACED);
+  shop.lines[0].billed_currency = dollar;
+  shop.lines[1].billed_amount   = 2500;
+  shop.lines[1].billed_currency = dollar;
+  F_CHECK(f_new_check(&shop) == FF_BILLED_MISPLACED);
+  shop.lines[1].billed_amount   = 0;
+  shop.lines[1].billed_currency = FAUSTUS_CURRENCY_NONE;
+
+  /* What the bill said stays when the money is ticked off. */
+  F_CHECK(faustus_ledger_moved_mark(&shop.purchase, shop.card, F_TODAY, ticked) == 1u);
+  F_CHECK(ticked[0].billed_amount == -2500 && ticked[0].billed_currency == dollar);
+  after       = shop.purchase;
+  after.lines = ticked;
+  F_CHECK(faustus_ledger_change_check(&shop.chart, &shop.purchase, &after, F_TODAY, NULL) == FF_NONE);
+}
+
 static void f_correct_check(void) {
   FShop       shop;
   FaustusLine lines[3];
@@ -248,6 +284,7 @@ int main(void) {
   f_still_to_leave_check();
   f_via_check();
   f_estimate_check();
+  f_billed_check();
   f_correct_check();
   f_paying_check();
 

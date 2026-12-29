@@ -306,6 +306,18 @@ static void f_match_test(void) {
   payment.party    = nexus_identity_uuid_nil();
   expected.skipped = TRUE;
   F_CHECK(!faustus_schedule_match(&schedule, &expected, &payment));
+
+  /* A bill in the schedule's currency, paid from an account of another one, is paid with what it said. */
+  expected.skipped         = FALSE;
+  lines[0].billed_amount   = lines[0].amount;
+  lines[0].billed_currency = schedule.currency;
+  lines[0].currency        = schedule.currency + 1u;
+  lines[0].amount          = -83000;
+  F_CHECK(faustus_schedule_paid(&schedule, &payment) == 90000);
+  F_CHECK(faustus_schedule_match(&schedule, &expected, &payment));
+  lines[0].billed_currency = FAUSTUS_CURRENCY_NONE;
+  lines[0].billed_amount   = 0;
+  F_CHECK(faustus_schedule_paid(&schedule, &payment) == 0);
 }
 
 int main(void) {

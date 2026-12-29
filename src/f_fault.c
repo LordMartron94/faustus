@@ -116,6 +116,8 @@ const char *faustus_fault_describe(FaustusFault fault) {
     return "The parts add up to the price, and none is due before it was bought.";
   case FF_ORDER_OVER:
     return "That is more than the order has for it.";
+  case FF_BILLED_MISPLACED:
+    return "A billed amount is in another currency than the money, and goes the same way.";
   case FF_COUNT:
   default:
     NEXUS_PROGRAM_PANIC("faustus: not a fault");
