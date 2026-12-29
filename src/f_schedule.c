@@ -174,7 +174,8 @@ FaustusFault faustus_schedule_check(const FaustusSchedule *schedule) {
     return FF_AMOUNT_ZERO;
   }
 
-  if (!nexus_identity_uuid_is_nil(schedule->to_account) && (schedule->income || nexus_uint128_compare(schedule->account, schedule->to_account))) {
+  if (!nexus_identity_uuid_is_nil(schedule->to_account) &&
+      ((schedule->income && !schedule->repays) || nexus_uint128_compare(schedule->account, schedule->to_account))) {
     return FF_SAME_PLACE;
   }
 
@@ -232,7 +233,8 @@ FaustusFault faustus_schedule_lines(const FaustusSchedule *schedule, const Faust
   out_lines[0] = faustus_ledger_line_money(schedule->account, account->counted ? holder : none, schedule->currency, change, day);
 
   if (is_transfer && schedule->repays) {
-    out_lines[1] = faustus_ledger_line_other(FAK_DEBT, schedule->to_account, none, schedule->currency, amount);
+    /* Repaying a debt raises its account towards zero; a claim paid back comes down to it. */
+    out_lines[1] = faustus_ledger_line_other(FAK_DEBT, schedule->to_account, none, schedule->currency, schedule->income ? -amount : amount);
   } else if (is_transfer) {
     out_lines[1] = faustus_ledger_line_money(schedule->to_account, receiver->counted ? holder : none, schedule->currency, amount, day);
   } else {
@@ -256,9 +258,11 @@ FaustusAmount faustus_schedule_paid(const FaustusSchedule *schedule, const Faust
     const FaustusLine *line = &transaction->lines[index];
 
     /* A debt's interest is a line of its own, against the debt: only what repays it counts as received. */
-    if (schedule->repays && line->account_kind == FAK_DEBT && line->currency == schedule->currency && line->amount > 0 &&
+    if (schedule->repays && line->account_kind == FAK_DEBT && line->currency == schedule->currency &&
         nexus_uint128_compare(line->account, schedule->to_account)) {
-      received += line->amount;
+      FaustusAmount repaid = schedule->income ? -line->amount : line->amount;
+
+      received += repaid > 0 ? repaid : 0;
     }
 
     if (line->account_kind != FAK_MONEY || line->currency != schedule->currency) {

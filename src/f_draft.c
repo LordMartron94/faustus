@@ -211,7 +211,7 @@ void faustus_draft_lay(NexusDataArena *arena, const FaustusRules *now, const Fau
 
 /* Whether the draft looks at the schedule's income: it comes into the waterfall, in the rules' currency. */
 static boolean f_draft_is_income(const FaustusSchedule *schedule, FaustusCurrency currency) {
-  return schedule->income && schedule->currency == currency &&
+  return schedule->income && !schedule->repays && schedule->currency == currency &&
          (nexus_identity_uuid_is_nil(schedule->virtual_account) || nexus_uint128_compare(schedule->virtual_account, faustus_ledger_unassigned_id()));
 }
 

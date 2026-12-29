@@ -375,6 +375,58 @@ static void f_debt_test_required(void) {
   F_CHECK(count == 1u && bills[0].amount == 10000);
 }
 
+/* A claim's required payment comes into the account and brings the claim down; it is no bill. */
+static void f_debt_test_expected_claim(void) {
+  FaustusAccount        accounts[2];
+  FaustusVirtualAccount virtual_accounts[2];
+  FaustusCategory       category;
+  FaustusChart          chart      = f_chart(accounts, virtual_accounts, &category);
+  FaustusSchedule       schedule   = {0};
+  FaustusCommitment     commitment = {0};
+  FaustusPeriodRule     rule       = {0};
+  FaustusPeriod         period;
+  FaustusLine           lines[FAUSTUS_DEBT_LINES];
+  FaustusTransaction    made;
+  FaustusBill           bills[2];
+  uint32                count = 0u;
+
+  schedule.id              = f_id(8u);
+  schedule.account         = f_id(F_BANK);
+  schedule.to_account      = f_id(F_DEBT);
+  schedule.virtual_account = f_id(F_JAR);
+  schedule.currency        = f_eur();
+  schedule.amount          = 10000;
+  schedule.rhythm.start    = f_day(2026, 2, 15);
+  schedule.rhythm.every    = 1u;
+  schedule.rhythm.unit     = FRU_MONTHS;
+  schedule.end             = FAUSTUS_DAY_NONE;
+  schedule.income          = TRUE;
+
+  F_CHECK(faustus_schedule_check(&schedule) == FF_SAME_PLACE);
+
+  schedule.repays = TRUE;
+
+  F_CHECK(faustus_schedule_check(&schedule) == FF_NONE);
+  F_CHECK(faustus_schedule_lines(&schedule, &chart, 10000, f_day(2026, 2, 15), lines) == FF_NONE);
+  F_CHECK(lines[0].account_kind == FAK_MONEY && lines[0].amount == 10000);
+  F_CHECK(lines[1].account_kind == FAK_DEBT && lines[1].amount == -10000);
+
+  F_CHECK(faustus_debt_interest_lines(&schedule.to_account, TRUE, f_id(F_CAT), f_eur(), 1019, &lines[FAUSTUS_SCHEDULE_LINES]) == FF_NONE);
+  faustus_ledger_transaction_init(&made, f_id(9u), f_day(2026, 2, 15), lines, FAUSTUS_DEBT_LINES);
+  F_CHECK(faustus_ledger_transaction_check(&chart, &made, NULL) == FF_NONE);
+  F_CHECK(faustus_schedule_paid(&schedule, &made) == 10000);
+
+  commitment.schedule = &schedule;
+  commitment.since    = schedule.rhythm.start;
+  rule.rhythm.start   = f_day(2026, 1, 1);
+  rule.rhythm.every   = 1u;
+  rule.rhythm.unit    = FRU_MONTHS;
+  rule.from           = rule.rhythm.start;
+  F_CHECK(faustus_period_containing(&rule, 1u, f_day(2026, 2, 1), &period) == FF_NONE);
+  F_CHECK(faustus_schedule_bills(&commitment, 1u, NULL, 0u, &rule, 1u, period, bills, 2u, &count) == FF_NONE);
+  F_CHECK(count == 0u);
+}
+
 int main(void) {
   f_debt_test_split();
   f_debt_test_rate_change();
@@ -386,6 +438,7 @@ int main(void) {
   f_debt_test_order();
   f_debt_test_lines();
   f_debt_test_required();
+  f_debt_test_expected_claim();
 
   return 0;
 }

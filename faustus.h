@@ -1524,7 +1524,7 @@ Fields:
   rhythm           its occurrences are numbered from rhythm.start, the first; every
                    one or more
   amount           above zero; from account to to_account or the outside
-  income           money comes in to account instead; not with a to_account
+  income           money comes in to account instead; with a to_account only when it repays
   end              the last day the rhythm may name, FAUSTUS_DAY_NONE or FAUSTUS_DAY_NEVER
   count            how many times, or 0 for no limit
   estimated        the amount is a guess: a payment of another amount settles it too
@@ -1546,7 +1546,7 @@ typedef struct FaustusSchedule {
   FaustusWeekendShift shift;
   boolean             estimated;
   boolean             income;
-  boolean             repays; /* to_account is a debt: its payment repays it and is a bill */
+  boolean             repays; /* to_account is a debt: its payment repays it and is a bill; with income, a claim that pays back into account */
 } FaustusSchedule;
 
 /* Summary: a schedule's amount from a day on. It may be ahead. */
