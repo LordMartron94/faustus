@@ -208,6 +208,12 @@ static FaustusSuggestionAccount *f_suggestion_accounts(NexusDataArena *arena, co
     accounts[index].id     = account->id;
     accounts[index].closed = account->closed;
     accounts[index].held   = faustus_balances_virtual(books->balances, account->id, books->rules->currency);
+
+    /* Due later is below zero by design: nothing is to cover, give or take. */
+    if (nexus_uint128_compare(account->id, faustus_ledger_due_later_id())) {
+      accounts[index].closed = TRUE;
+      accounts[index].held   = 0;
+    }
   }
 
   if (count > 1u) {

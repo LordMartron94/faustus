@@ -154,6 +154,7 @@ FaustusFault faustus_figures_add(FaustusFigures *figures, const FaustusTransacti
   boolean is_refund   = !nexus_identity_uuid_is_nil(transaction->refunds);
   boolean is_spending = f_figures_is_spending(transaction);
   boolean is_move     = !is_division && !is_return;
+  boolean is_order    = FALSE; /* it has a line on Due later */
   uint64  amounts     = figures->amounts;
   uint32  index;
 
@@ -171,10 +172,11 @@ FaustusFault faustus_figures_add(FaustusFigures *figures, const FaustusTransacti
     }
 
     amounts += size;
+    is_order = is_order || nexus_uint128_compare(transaction->lines[index].virtual_account, faustus_ledger_due_later_id());
   }
 
   figures->amounts = amounts;
-  is_move          = is_move && f_figures_is_move(transaction);
+  is_move          = is_move && !is_order && f_figures_is_move(transaction);
 
   for (index = 0u; index < transaction->line_count; index++) {
     const FaustusLine  *line = &transaction->lines[index];
@@ -197,6 +199,11 @@ FaustusFault faustus_figures_add(FaustusFigures *figures, const FaustusTransacti
       continue;
     }
 
+    /* Due later is no budget. */
+    if (nexus_uint128_compare(line->virtual_account, faustus_ledger_due_later_id())) {
+      continue;
+    }
+
     at      = f_figures_account_get(figures, line->virtual_account);
     account = (FaustusFigure *)nexus_data_list_at(figures->accounts, at);
     state   = (FaustusFigureState *)nexus_data_list_at(figures->states, at);
@@ -216,8 +223,11 @@ FaustusFault faustus_figures_add(FaustusFigures *figures, const FaustusTransacti
       account->divided += line->amount;
     }
 
-    /* What was spent this period is left out of what the account holds; a refund takes spending back. */
-    if (is_within && is_spending && (line->amount < 0 || is_refund)) {
+    /*
+    What was spent this period is left out of what the account holds; a refund takes spending back. What
+    an order sets aside, pays or gets back is spending both ways, so that it nets to what it cost.
+    */
+    if (is_within && (is_order || (is_spending && (line->amount < 0 || is_refund)))) {
       account->spent -= line->amount;
     } else if (is_held) {
       account->before_spending += line->amount;

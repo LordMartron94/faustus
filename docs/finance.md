@@ -60,7 +60,9 @@ one, the module puts it in the chart and calls
 category under itself and income under spending.
 
 Unassigned is a virtual account like the others, with the fixed ID of
-`faustus_ledger_unassigned_id()`.
+`faustus_ledger_unassigned_id()`. A module that keeps orders paid in parts also
+puts Due later, `faustus_ledger_due_later_id()`, in its chart
+([Orders paid in parts](#orders-paid-in-parts)).
 
 ## An operation: record a purchase
 
@@ -359,6 +361,45 @@ The lines move money from the paying account to the card under the virtual
 accounts that were spent from, so none of them changes in total. What the module
 keeps is the rule, the limits and the day collected through.
 
+## Orders paid in parts
+
+A pay-later purchase that is paid in parts is a `FaustusOrder` with its agreed
+`FaustusOrderPart`s. Its money is set aside on a virtual account when bought, or
+part by part. Until it is, it stands below zero on Due later, which is no budget:
+the figures skip it, suggestions leave it alone, and it is no bucket or leftover
+receiver. In a transaction with a line on Due later every other virtual account's
+line counts as spending both ways, so setting aside 40 spends 40 and a payment of
+it nets to nothing.
+
+An account has a card rule or orders, not both: a collection would take Due
+later's share too.
+
+```c
+fault = faustus_order_parts_check(parts, part_count, price, day);
+faustus_order_purchase_lines(&order, price, set_aside_now, category, day, lines); /* also a late fee */
+fault = faustus_order_state(&order, parts, part_count, entries, entry_count, &state, states, capacity, &count);
+fault = faustus_order_set_aside_lines(&order, &state, amount, day, lines);
+fault = faustus_order_pay_lines(&order, paying, &state, amount, day, lines, &line_count);
+fault = faustus_order_return_lines(&order, purchase, linked, linked_count, account, &state, amount, moved, lines, capacity, &line_count);
+fault = faustus_order_commitments(&order, states, count, schedules, commitments, capacity, &bill_count);
+```
+
+The module stores the order, the parts and which transactions are the order's,
+each with its `FaustusOrderEntryKind`. Everything else is derived by
+`faustus_order_state`, which also gates a void: with the transaction left out or
+flagged void it returns `FF_ORDER_OVER` when the rest no longer holds.
+
+- A late fee is an ordinary expense on the pay-later account and a part of its
+  own, due on its day.
+- Returns take the parts due last first, payments fill the earliest first, and
+  what is set aside belongs to the earliest parts still owed.
+- Every refund of an order's purchase takes its lines from
+  `faustus_order_return_lines`, not `faustus_ledger_refund_lines`, which would
+  put money paid back on Due later.
+- The commitments are what is owed and not set aside, one for each due day, all
+  with the order's ID. Append them to the schedules' for
+  `faustus_schedule_bills`; they are not schedules the owner can change.
+
 ## Wealth, debts, runway, suggestions
 
 - **Holdings** are accounts. A line on one carries the money that moved and the
@@ -419,7 +460,8 @@ To be agreed with Mr. Hoorn. Owed EUR 1,000.00 on 1 January 2026.
   suggestion while it comes back with the same number; nothing changes by
   itself. `faustus_suggestion_moves` covers overspent accounts (Unassigned, the
   Buffer as far as unexpected purchases go, returning accounts, others without a
-  target; never bill or dated-target money) and places idle money.
+  target; never bill or dated-target money, and never Due later) and places idle
+  money.
   `faustus_suggestion_repeated_moves` and `faustus_suggestion_schedule` read a
   `FaustusHistory`; `faustus_suggestion_shortfalls` reads a forecast,
   `faustus_suggestion_debts` what waits for extra repayment,

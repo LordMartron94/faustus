@@ -382,7 +382,8 @@ FaustusFault faustus_waterfall_rules_check(const FaustusRules *rules, const Faus
     const FaustusVirtualAccount *virtual_account = f_ledger_virtual_find(chart, bucket->virtual_account);
     boolean                      needs_target    = bucket->kind == FBK_FILL || bucket->kind == FBK_BY_DATE;
 
-    if (nexus_uint128_compare(bucket->virtual_account, faustus_ledger_unassigned_id())) {
+    if (nexus_uint128_compare(bucket->virtual_account, faustus_ledger_unassigned_id()) ||
+        nexus_uint128_compare(bucket->virtual_account, faustus_ledger_due_later_id())) {
       fault = FF_SAME_PLACE;
     } else if (virtual_account == NULL) {
       fault = FF_VIRTUAL_ACCOUNT_UNKNOWN;
@@ -411,7 +412,8 @@ FaustusFault faustus_waterfall_rules_check(const FaustusRules *rules, const Faus
       continue;
     }
 
-    if (nexus_uint128_compare(leftover->to, leftover->virtual_account) || nexus_uint128_compare(leftover->to, faustus_ledger_unassigned_id())) {
+    if (nexus_uint128_compare(leftover->to, leftover->virtual_account) || nexus_uint128_compare(leftover->to, faustus_ledger_unassigned_id()) ||
+        nexus_uint128_compare(leftover->to, faustus_ledger_due_later_id())) {
       fault = FF_SAME_PLACE;
     } else if (receiver == NULL) {
       fault = FF_VIRTUAL_ACCOUNT_UNKNOWN;

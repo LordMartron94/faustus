@@ -112,6 +112,10 @@ const char *faustus_fault_describe(FaustusFault fault) {
     return "The rule it adds is there already.";
   case FF_REFUND_EARLY:
     return "A refund is not dated before its purchase.";
+  case FF_ORDER_PARTS:
+    return "The parts add up to the price, and none is due before it was bought.";
+  case FF_ORDER_OVER:
+    return "That is more than the order has for it.";
   case FF_COUNT:
   default:
     NEXUS_PROGRAM_PANIC("faustus: not a fault");

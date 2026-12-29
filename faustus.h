@@ -160,6 +160,9 @@ typedef enum FaustusFault {
 
   FF_REFUND_EARLY, /* a refund dated before its purchase */
 
+  FF_ORDER_PARTS, /* the parts of an order do not add up to its price, or one is due before it was bought */
+  FF_ORDER_OVER,  /* more paid, set aside or returned than an order has for it */
+
   FF_COUNT
 } FaustusFault;
 
@@ -543,6 +546,19 @@ Summary: faustus_ledger_unassigned_id gives the ID of the built-in virtual
 static NEXUS_MAYBE_UNUSED NexusUUID faustus_ledger_unassigned_id(void) {
   /* The version digit 8 keeps it apart from every ID a caller makes for a record of its own. */
   return nexus_uint128_make((uint64)0x8000000000000001u, (uint64)0x0000000000008000u);
+}
+
+/*
+Summary: faustus_ledger_due_later_id gives the ID of the built-in virtual account
+  for what orders still owe and nothing has been set aside for. The caller puts
+  it in its chart.
+Description:
+  It stands below zero by what is unset. It is no budget: the figures skip it, no
+  rule or suggestion may name it, and only the lines of faustus_order_* put money
+  on it.
+*/
+static NEXUS_MAYBE_UNUSED NexusUUID faustus_ledger_due_later_id(void) {
+  return nexus_uint128_make((uint64)0x8000000000000002u, (uint64)0x0000000000008000u);
 }
 
 /*
@@ -1940,6 +1956,210 @@ Params:
   balance  what the card stands at, purchases not yet debited included
 */
 extern FaustusAmount faustus_card_over(const FaustusSingle *limits, uint32 count, FaustusDay day, FaustusAmount balance);
+
+/* ---------------------------------------------------------------------------- */
+/* ORDERS PAID IN PARTS                                                          */
+/* ---------------------------------------------------------------------------- */
+
+/*
+Summary: a purchase on a pay-later account that is paid in parts.
+Description:
+  Its money is set aside at once, on its virtual account, or part by part: until
+  then it stands below zero on Due later (faustus_ledger_due_later_id).
+Fields:
+  account          the pay-later account, a counted money account
+  virtual_account  whose money it is
+*/
+typedef struct FaustusOrder {
+  NexusUUID       id;
+  NexusUUID       account;
+  NexusUUID       virtual_account;
+  FaustusCurrency currency;
+} FaustusOrder;
+
+/* Summary: one part of an order as agreed: an amount above zero and the day it is due. */
+typedef struct FaustusOrderPart {
+  FaustusDay    due;
+  FaustusAmount amount;
+} FaustusOrderPart;
+
+/* Summary: what a transaction is to its order. */
+typedef enum FaustusOrderEntryKind {
+  FOE_PURCHASE,
+  FOE_SET_ASIDE,
+  FOE_PAYMENT,
+  FOE_FEE,    /* a late fee: an expense on the pay-later account, owed as a part of its own */
+  FOE_RETURN, /* a refund of the purchase */
+
+  FOE_COUNT
+} FaustusOrderEntryKind;
+
+/* Summary: one transaction of an order. The transaction is the caller's, read during a call. */
+typedef struct FaustusOrderEntry {
+  const FaustusTransaction *transaction;
+  FaustusOrderEntryKind     kind;
+} FaustusOrderEntry;
+
+/*
+Summary: where one part stands.
+Fields:
+  amount     paid + returned + owed
+  set_aside  how much of owed has its money set aside
+*/
+typedef struct FaustusOrderPartState {
+  FaustusDay    due;
+  FaustusAmount amount;
+  FaustusAmount paid;
+  FaustusAmount returned;
+  FaustusAmount owed;
+  FaustusAmount set_aside;
+} FaustusOrderPartState;
+
+/*
+Summary: where an order stands.
+Fields:
+  total     the price
+  fees      late fees on top of it
+  paid      what payments have paid
+  returned  what returns have taken off what is owed; money paid back to another
+    account is not in it
+  owed      total + fees - paid - returned
+  unset     how much of owed has no money set aside: what stands on Due later
+*/
+typedef struct FaustusOrderState {
+  FaustusAmount total;
+  FaustusAmount fees;
+  FaustusAmount paid;
+  FaustusAmount returned;
+  FaustusAmount owed;
+  FaustusAmount unset;
+} FaustusOrderState;
+
+/*
+Summary: faustus_order_parts_check says whether parts can be those of a price.
+Params: day  the day it was bought
+Returns: FF_NONE, or FF_ORDER_PARTS: no part, one of zero or less or due before
+  `day`, or a sum that is not `amount`.
+*/
+extern FaustusFault faustus_order_parts_check(const FaustusOrderPart *parts, uint32 part_count, FaustusAmount amount, FaustusDay day);
+
+/*
+Summary: faustus_order_state derives where an order and its parts stand from its
+  transactions.
+Description:
+  Void transactions and lines of other currencies count for nothing. Each late
+  fee is a part of its own, due on its day. Returns take the parts due last
+  first, payments fill the earliest first, and what is set aside goes to the
+  earliest parts still owed. Without a purchase that counts the order is empty:
+  all zero and no part.
+Params:
+  parts      as agreed, in any order; they add up to the purchase
+  entries    every transaction of the order, its returns included
+  out_state  out
+  out_parts  out; by due day, a fee after an agreed part of the same day; up to
+    capacity of them
+  out_count  out; how many there are, or are needed
+Returns: FF_NONE, or a fault (Errors).
+Errors: returns FF_ORDER_PARTS when the parts do not add up to the purchase,
+  FF_ORDER_OVER when more is paid or returned than was owed or what is unset is
+  below zero or above what is owed (the gate of voiding one of its
+  transactions), FF_OVERFLOW, or FF_CAPACITY with out_state filled.
+*/
+extern FaustusFault faustus_order_state(const FaustusOrder *order, const FaustusOrderPart *parts, uint32 part_count, const FaustusOrderEntry *entries,
+                                        uint32 entry_count, FaustusOrderState *out_state, FaustusOrderPartState *out_parts, uint32 capacity,
+                                        uint32 *out_count);
+
+/*
+Summary: faustus_order_purchase_lines gives the lines of the purchase, and of a
+  late fee, which is one too.
+Description:
+  The money line on the pay-later account comes first, on the order's virtual
+  account or, not set aside, on Due later; then the outside one.
+Params:
+  set_aside  TRUE: the money is set aside now; FALSE: part by part
+  category   nil for none
+  out_lines  out; 2 lines
+Errors: an amount of zero or less is a programmer error (asserts).
+*/
+extern void faustus_order_purchase_lines(const FaustusOrder *order, FaustusAmount amount, boolean set_aside, NexusUUID category, FaustusDay day,
+                                         FaustusLine *out_lines);
+
+/*
+Summary: faustus_order_set_aside_lines gives the lines that set money aside for
+  what is unset: from the order's virtual account to Due later, both on the
+  pay-later account.
+Params:
+  state      the order's, before this
+  out_lines  out; 2 lines
+Errors: an amount of zero or less is a programmer error (asserts). Returns
+  FF_NONE, or FF_ORDER_OVER for more than is unset.
+*/
+extern FaustusFault faustus_order_set_aside_lines(const FaustusOrder *order, const FaustusOrderState *state, FaustusAmount amount, FaustusDay day,
+                                                  FaustusLine *out_lines);
+
+/*
+Summary: faustus_order_pay_lines gives the lines of a payment to the pay-later
+  account.
+Description:
+  The money leaves the paying account from the order's virtual account. What was
+  set aside for it goes back to that virtual account, and the rest takes what is
+  unset off Due later. A line of zero is left out. A paying account that is not
+  counted has no virtual account.
+Params:
+  paying     the account the money leaves
+  state      the order's, before this
+  day        the day the money moved
+  out_lines  out; up to 3 lines
+  out_count  out
+Errors: an amount of zero or less is a programmer error (asserts). Returns
+  FF_NONE, FF_SAME_PLACE when the pay-later account would pay itself, or
+  FF_ORDER_OVER for more than is owed.
+*/
+extern FaustusFault faustus_order_pay_lines(const FaustusOrder *order, const FaustusAccount *paying, const FaustusOrderState *state,
+                                            FaustusAmount amount, FaustusDay day, FaustusLine *out_lines, uint32 *out_count);
+
+/*
+Summary: faustus_order_return_lines gives the lines of any refund of an order's
+  purchase, instead of faustus_ledger_refund_lines.
+Description:
+  The categories get back what faustus_ledger_refund_lines says. Onto the
+  pay-later account the money first takes off what is unset (Due later), the
+  rest goes to the order's virtual account, and it is at most what is owed. Paid
+  back to another account it all goes to the order's virtual account, none when
+  that account is not counted, and it is at most what payments have paid less
+  what was paid back before. Money lines come first.
+Params:
+  purchase   the order's purchase
+  linked     the refunds already made of it, as faustus_ledger_refund_lines
+  account    the account the money comes back to
+  state      the order's, before this
+  moved      the day it arrived; FAUSTUS_DAY_NONE while it has not
+  out_lines  out; up to capacity lines, at most 2 + purchase->line_count
+  out_count  out; how many there are, or are needed
+Returns: FF_NONE, or a fault (Errors).
+Errors: an amount of zero or less is a programmer error (asserts). Returns
+  FF_ORDER_OVER, FF_CAPACITY or what faustus_ledger_refund_lines says.
+*/
+extern FaustusFault faustus_order_return_lines(const FaustusOrder *order, const FaustusTransaction *purchase, const FaustusTransaction *linked,
+                                               uint32 linked_count, const FaustusAccount *account, const FaustusOrderState *state,
+                                               FaustusAmount amount, FaustusDay moved, FaustusLine *out_lines, uint32 capacity, uint32 *out_count);
+
+/*
+Summary: faustus_order_commitments gives what is owed and not set aside as
+  one-off schedules, for faustus_schedule_bills and what else takes commitments.
+Description:
+  One for each due day with such money: from the pay-later account and the
+  order's virtual account, its ID the order's, once, on that day, which is also
+  the commitment's since. What is set aside has its money and is no bill.
+Params:
+  parts            of faustus_order_state
+  out_schedules    out; up to capacity of them
+  out_commitments  out; as many, each pointing at its schedule
+  out_count        out; how many there are, or are needed
+Returns: FF_NONE or FF_CAPACITY.
+*/
+extern FaustusFault faustus_order_commitments(const FaustusOrder *order, const FaustusOrderPartState *parts, uint32 part_count,
+                                              FaustusSchedule *out_schedules, FaustusCommitment *out_commitments, uint32 capacity, uint32 *out_count);
 
 /* ---------------------------------------------------------------------------- */
 /* WEALTH AND DEBTS (outline)                                                    */
