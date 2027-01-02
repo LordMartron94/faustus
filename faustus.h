@@ -1299,7 +1299,10 @@ Summary: what one bucket asked and got.
 Fields:
   limit   what a FBK_BILLS bucket's limit comes to this period, else
     FAUSTUS_UNCAPPED
-  needed  FBK_BILLS: what the bills ask before the limit, else 0
+  needed  FBK_BILLS: what the bills of its account ask, before the limit and
+    whatever its other buckets give, else 0
+  over    FBK_BILLS with a limit: what of needed neither the limit nor what the
+    account's other buckets were given covers, else 0
 */
 typedef struct FaustusBucketShare {
   NexusUUID     bucket;
@@ -1308,6 +1311,7 @@ typedef struct FaustusBucketShare {
   FaustusAmount given;
   FaustusAmount limit;
   FaustusAmount needed;
+  FaustusAmount over;
   uint32        flags;
 } FaustusBucketShare;
 

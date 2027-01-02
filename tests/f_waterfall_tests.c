@@ -565,6 +565,27 @@ static void f_bills_limit_test(void) {
   f_limit_divide(buckets, 9000, 22000, shares);
   F_CHECK(shares[0].given == 17000 && shares[1].asked == 5000 && shares[1].given == 5000 && shares[2].given == 0);
 
+  /* Another rule on the account makes up the difference, whether it fills before the bills or after. */
+  buckets[1].minimum = 0;
+
+  {
+    uint64 layer_of;
+
+    for (layer_of = 1u; layer_of <= 3u; layer_of += 2u) {
+      buckets[0]                 = f_fixed(1u, layer_of, 2000, 0, 1u);
+      buckets[0].virtual_account = buckets[1].virtual_account;
+      f_limit_divide(buckets, 6000, 100000, shares);
+      F_CHECK(shares[1].needed == 6000 && shares[1].over == 0);
+
+      /* What they do not make up stays uncovered. */
+      buckets[0].amount = 400;
+      f_limit_divide(buckets, 6000, 100000, shares);
+      F_CHECK(shares[1].needed == 6000 && shares[1].over == 600);
+    }
+  }
+
+  buckets[0] = f_fixed(1u, 1u, 20000, 0, 1u);
+
   /* A yearly bill asks its share of each period, and that is what the limit holds. */
   {
     FaustusPeriodFigures figures;

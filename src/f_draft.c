@@ -55,6 +55,9 @@ static void f_draft_merge(const FaustusDraftEdit *edit, FaustusRuleState *rule) 
   const FaustusRuleState *before = &edit->before;
   const FaustusRuleState *after  = &edit->after;
 
+  /* What amount, points and of_income mean goes by the kind, so a change of kind takes them along. */
+  boolean is_kind_changed = before->bucket.kind != after->bucket.kind;
+
   if (before->layer.rank != after->layer.rank) {
     rule->layer.rank = after->layer.rank;
   }
@@ -67,11 +70,11 @@ static void f_draft_merge(const FaustusDraftEdit *edit, FaustusRuleState *rule) 
     rule->bucket.virtual_account = after->bucket.virtual_account;
   }
 
-  if (before->bucket.kind != after->bucket.kind) {
+  if (is_kind_changed) {
     rule->bucket.kind = after->bucket.kind;
   }
 
-  if (before->bucket.amount != after->bucket.amount) {
+  if (is_kind_changed || before->bucket.amount != after->bucket.amount) {
     rule->bucket.amount = after->bucket.amount;
   }
 
@@ -79,7 +82,7 @@ static void f_draft_merge(const FaustusDraftEdit *edit, FaustusRuleState *rule) 
     rule->bucket.minimum = after->bucket.minimum;
   }
 
-  if (before->bucket.points != after->bucket.points) {
+  if (is_kind_changed || before->bucket.points != after->bucket.points) {
     rule->bucket.points = after->bucket.points;
   }
 
@@ -91,7 +94,7 @@ static void f_draft_merge(const FaustusDraftEdit *edit, FaustusRuleState *rule) 
     rule->bucket.priority = after->bucket.priority;
   }
 
-  if (before->bucket.of_income != after->bucket.of_income) {
+  if (is_kind_changed || before->bucket.of_income != after->bucket.of_income) {
     rule->bucket.of_income = after->bucket.of_income;
   }
 

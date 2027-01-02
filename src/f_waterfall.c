@@ -365,8 +365,7 @@ static void f_waterfall_layer_divide(const FaustusRules *rules, FaustusPeriod pe
         if (bucket->kind == FBK_BILLS) {
           FaustusAmount limit = out_shares[slots[member].index].limit;
 
-          out_shares[slots[member].index].needed = asked > given ? asked : given;
-          asked                                  = limit != FAUSTUS_UNCAPPED && asked > limit ? limit : asked;
+          asked = limit != FAUSTUS_UNCAPPED && asked > limit ? limit : asked;
         }
       }
 
@@ -717,6 +716,42 @@ FaustusFault faustus_waterfall_returned(const FaustusPeriodFigures *figures, con
   return nexus_int128_to_int64(returned, out_returned) ? FF_NONE : FF_OVERFLOW;
 }
 
+/*
+Tells of each cover-the-bills bucket what its account's bills ask and what of it stays uncovered over its limit. Both are
+judged on the whole division, so neither goes by which of the account's buckets filled first.
+*/
+static void f_waterfall_over_tell(const FaustusRules *rules, const FaustusAmount *need, FaustusBucketShare *out_shares) {
+  uint32 index;
+  uint32 other;
+
+  for (index = 0u; index < rules->bucket_count; index++) {
+    FaustusBucketShare *share = &out_shares[index];
+    NexusInt128         left;
+    FaustusAmount       over;
+
+    if (rules->buckets[index].kind != FBK_BILLS) {
+      continue;
+    }
+
+    share->needed = need[index];
+
+    if (share->limit == FAUSTUS_UNCAPPED) {
+      continue;
+    }
+
+    left = f_waterfall_plus(nexus_int128_from_int64(need[index]), -share->limit);
+
+    for (other = 0u; other < rules->bucket_count; other++) {
+      if (other != index && nexus_uint128_compare(out_shares[other].virtual_account, share->virtual_account)) {
+        left = f_waterfall_plus(left, -out_shares[other].given);
+      }
+    }
+
+    over        = f_waterfall_clamp(left);
+    share->over = over > 0 ? over : 0;
+  }
+}
+
 FaustusFault faustus_waterfall_divide(const FaustusRules *rules, const FaustusPeriodFigures *figures, FaustusBucketShare *out_shares) {
   FaustusFault  fault  = f_waterfall_rules_fit(rules, NULL);
   uint_large    room   = (uint_large)rules->bucket_count + 1u;
@@ -792,6 +827,7 @@ FaustusFault faustus_waterfall_divide(const FaustusRules *rules, const FaustusPe
     out_shares[index].given           = 0;
     out_shares[index].limit           = FAUSTUS_UNCAPPED;
     out_shares[index].needed          = 0;
+    out_shares[index].over            = 0;
     out_shares[index].flags           = 0u;
   }
 
@@ -856,6 +892,7 @@ FaustusFault faustus_waterfall_divide(const FaustusRules *rules, const FaustusPe
     }
   }
 
+  f_waterfall_over_tell(rules, need, out_shares);
   nexus_data_arena_release(&arena);
 
   return FF_NONE;

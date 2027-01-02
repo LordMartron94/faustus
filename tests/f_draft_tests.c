@@ -135,6 +135,22 @@ static void f_draft_test_lay(void) {
   faustus_rules_at(&arena, &rules, laid, count, F_MARCH, &then);
   F_CHECK(f_laid_bucket(&then, F_BUCKET)->amount == 900);
 
+  /* A changed kind brings its amount and percentage, whatever the rule's were set to since. */
+  buckets[0] = f_bucket(F_BUCKET, F_RENT, FBK_FIXED, 150).bucket;
+  edits[0]   = f_edit(f_bucket(F_BUCKET, F_RENT, FBK_FIXED, 100), f_bucket(F_BUCKET, F_RENT, FBK_BILLS, 100));
+  faustus_draft_lay(&arena, &rules, NULL, 0u, &chart, F_APRIL, edits, 1u, laid, made_of, &count, faults);
+  F_CHECK(count == 1u && faults[0] == FF_NONE);
+  faustus_rules_at(&arena, &rules, laid, count, F_APRIL, &then);
+  F_CHECK(f_laid_bucket(&then, F_BUCKET)->kind == FBK_BILLS && f_laid_bucket(&then, F_BUCKET)->amount == 100);
+
+  buckets[0]                   = f_bucket(F_BUCKET, F_RENT, FBK_PERCENT, 1500).bucket;
+  edits[0]                     = f_edit(f_bucket(F_BUCKET, F_RENT, FBK_PERCENT, 1000), f_bucket(F_BUCKET, F_RENT, FBK_BILLS, 0));
+  edits[0].after.bucket.points = 1000u;
+  faustus_draft_lay(&arena, &rules, NULL, 0u, &chart, F_APRIL, edits, 1u, laid, made_of, &count, faults);
+  F_CHECK(count == 1u && faults[0] == FF_NONE);
+  faustus_rules_at(&arena, &rules, laid, count, F_APRIL, &then);
+  F_CHECK(f_laid_bucket(&then, F_BUCKET)->points == 1000u);
+
   /* A percentage raised and another lowered only fit in that order. */
   buckets[0]         = f_bucket(F_BUCKET, F_RENT, FBK_PERCENT, 6000).bucket;
   buckets[1]         = f_bucket(F_BUCKET + 1u, F_FUN, FBK_PERCENT, 4000).bucket;
