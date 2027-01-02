@@ -473,6 +473,15 @@ static void f_random_rules(uint64 *state, FaustusBucket *buckets, uint32 count) 
 
       buckets[index].kind            = needs[f_random(state, 3u)];
       buckets[index].virtual_account = f_id(200u + f_random(state, F_PROPERTY_GOALS));
+
+      /* Half of the bills ones with a limit, an amount or a share. */
+      if (buckets[index].kind == FBK_BILLS) {
+        uint32 limit = (uint32)f_random(state, 4u);
+
+        buckets[index].amount  = limit == 0u ? buckets[index].minimum + 1 + (FaustusAmount)f_random(state, 500u) : 0;
+        buckets[index].points  = limit == 1u ? 1u + (uint32)f_random(state, 5000u) : 0u;
+        buckets[index].minimum = limit == 1u ? 0 : buckets[index].minimum;
+      }
     }
 
     if (kind == FBK_PERCENT) {
@@ -480,6 +489,134 @@ static void f_random_rules(uint64 *state, FaustusBucket *buckets, uint32 count) 
       points[layer] += buckets[index].points;
     }
   }
+}
+
+/* Divides with one bill of `bill` on the second bucket's account, and gives the shares. */
+static void f_limit_divide(const FaustusBucket *buckets, FaustusAmount bill, FaustusAmount income, FaustusBucketShare *out_shares) {
+  FaustusLayer         layers[3];
+  FaustusPeriodFigures figures;
+  FaustusBill          owed;
+  FaustusRules         rules;
+
+  layers[0] = f_layer(1u, 1u);
+  layers[1] = f_layer(2u, 2u);
+  layers[2] = f_layer(3u, 3u);
+
+  nexus_memory_object_clear(rules);
+  nexus_memory_object_clear(figures);
+  nexus_memory_object_clear(owed);
+  owed.virtual_account = buckets[1].virtual_account;
+  owed.amount          = bill;
+  owed.periods         = 1u;
+  figures.income       = income;
+  figures.bills        = &owed;
+  figures.bill_count   = 1u;
+  rules.layers         = layers;
+  rules.layer_count    = 3u;
+  rules.buckets        = buckets;
+  rules.bucket_count   = 3u;
+
+  F_CHECK(faustus_waterfall_divide(&rules, &figures, out_shares) == FF_NONE);
+}
+
+/* Cover the bills with a limit: under, at and over it, without one, a yearly bill spread, and a share of the layer or the income. */
+static void f_bills_limit_test(void) {
+  FaustusBucket      buckets[3];
+  FaustusBucketShare shares[3];
+  FaustusLayer       layer = f_layer(2u, 1u);
+
+  buckets[0]        = f_fixed(1u, 1u, 20000, 0, 1u);
+  buckets[1]        = f_bucket(2u, 2u, FBK_BILLS, 1u);
+  buckets[2]        = f_remainder(3u, 3u, 0u);
+  buckets[1].amount = 5000;
+
+  f_limit_divide(buckets, 3200, 100000, shares);
+  F_CHECK(shares[1].asked == 3200 && shares[1].given == 3200 && shares[1].limit == 5000 && shares[1].needed == 3200);
+  F_CHECK(shares[2].given == 76800);
+
+  f_limit_divide(buckets, 5000, 100000, shares);
+  F_CHECK(shares[1].given == 5000 && shares[1].needed == 5000 && shares[2].given == 75000);
+
+  /* Over it: the rest passes to the next layer. */
+  f_limit_divide(buckets, 6200, 100000, shares);
+  F_CHECK(shares[1].asked == 5000 && shares[1].given == 5000 && shares[1].needed == 6200 && shares[2].given == 75000);
+
+  /* Without a limit as before, whatever of_income says. */
+  buckets[1].amount    = 0;
+  buckets[1].of_income = TRUE;
+  f_limit_divide(buckets, 6200, 100000, shares);
+  F_CHECK(shares[1].given == 6200 && shares[1].limit < 0 && shares[2].given == 73800);
+
+  /* A tenth of what entered the layer, rounded down; with of_income of the income. */
+  buckets[1].of_income = FALSE;
+  buckets[1].points    = 1000u;
+  f_limit_divide(buckets, 9000, 100009, shares);
+  F_CHECK(shares[1].limit == 8000 && shares[1].given == 8000 && shares[1].needed == 9000 && shares[2].given == 72009);
+
+  buckets[1].of_income = TRUE;
+  f_limit_divide(buckets, 12000, 100009, shares);
+  F_CHECK(shares[1].limit == 10000 && shares[1].given == 10000 && shares[2].given == 70009);
+
+  /* A minimum within a fixed limit is reserved as ever and does not lift it. */
+  buckets[1].of_income = FALSE;
+  buckets[1].points    = 0u;
+  buckets[1].amount    = 5000;
+  buckets[1].minimum   = 5000;
+  f_limit_divide(buckets, 9000, 22000, shares);
+  F_CHECK(shares[0].given == 17000 && shares[1].asked == 5000 && shares[1].given == 5000 && shares[2].given == 0);
+
+  /* A yearly bill asks its share of each period, and that is what the limit holds. */
+  {
+    FaustusPeriodFigures figures;
+    FaustusBill          yearly;
+    FaustusRules         rules;
+
+    nexus_memory_object_clear(rules);
+    nexus_memory_object_clear(figures);
+    nexus_memory_object_clear(yearly);
+    buckets[1].points      = 0u;
+    buckets[1].minimum     = 0;
+    buckets[1].amount      = 5000;
+    yearly.virtual_account = buckets[1].virtual_account;
+    yearly.amount          = 120000;
+    yearly.periods         = 12u;
+    figures.income         = 100000;
+    figures.bills          = &yearly;
+    figures.bill_count     = 1u;
+    rules.layers           = &layer;
+    rules.layer_count      = 1u;
+    rules.buckets          = &buckets[1];
+    rules.bucket_count     = 1u;
+
+    F_CHECK(faustus_waterfall_divide(&rules, &figures, shares) == FF_NONE);
+    F_CHECK(shares[0].needed == 10000 && shares[0].given == 5000);
+  }
+
+  /* One limit, not both; not over the whole; no minimum above it; a share counts towards no 100 percent. */
+  buckets[0] = f_percent(1u, 1u, 10000u, FALSE);
+  buckets[1] = f_bucket(2u, 1u, FBK_BILLS, 1u);
+
+  buckets[1].points = 10000u;
+  buckets[0].layer  = layer.id;
+  buckets[1].layer  = layer.id;
+  F_CHECK(f_rules_fault(&layer, buckets, 2u, NULL) == FF_NONE);
+
+  buckets[1].amount = 100;
+  F_CHECK(f_rules_fault(&layer, buckets, 2u, NULL) == FF_RULE_AMOUNT);
+
+  buckets[1].amount = 0;
+  buckets[1].points = 10001u;
+  F_CHECK(f_rules_fault(&layer, buckets, 2u, NULL) == FF_RULE_AMOUNT);
+
+  buckets[1].points  = 0u;
+  buckets[1].amount  = 100;
+  buckets[1].minimum = 101;
+  F_CHECK(f_rules_fault(&layer, buckets, 2u, NULL) == FF_RULE_AMOUNT);
+
+  buckets[1].amount  = 0;
+  buckets[1].points  = 100u;
+  buckets[1].minimum = 1;
+  F_CHECK(f_rules_fault(&layer, buckets, 2u, NULL) == FF_RULE_AMOUNT);
 }
 
 /*
@@ -563,6 +700,7 @@ static void f_property_test(void) {
 
     for (index = 0u; index < count; index++) {
       F_CHECK(shares[index].given >= 0 && shares[index].given <= shares[index].asked);
+      F_CHECK(shares[index].limit < 0 || shares[index].asked <= shares[index].limit);
       given += shares[index].given;
       may_leave       = may_leave && buckets[index].kind != FBK_REMAINDER;
       shuffled[index] = buckets[index];
@@ -597,6 +735,7 @@ int main(void) {
   f_property_test();
   f_apportion_test();
   f_rules_test();
+  f_bills_limit_test();
   f_figures_test();
   f_difference_test();
   f_minimum_and_priority_test();

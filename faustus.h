@@ -1110,7 +1110,11 @@ typedef enum FaustusBucketKind {
 /*
 Summary: a rule saying how much goes to a virtual account.
 Fields:
-  points      FBK_PERCENT: hundredths of a percent
+  amount      FBK_FIXED: what it asks; FBK_BILLS: the most it asks a budget
+    period, 0 is no such limit
+  points      FBK_PERCENT: hundredths of a percent; FBK_BILLS: the limit as
+    that share, as FBK_PERCENT reads it, 0 is none. Not with an amount
+  of_income   FBK_PERCENT and a FBK_BILLS limit: of the period's income
   weight      FBK_REMAINDER: its share among them; 0 is 1
   own_period  every 0: the budget period
 */
@@ -1178,7 +1182,8 @@ typedef struct FaustusRules {
 /*
 Summary: faustus_waterfall_rules_check says what does not fit: an unknown layer
   or virtual account, a bucket feeding Unassigned or a closed virtual account, an
-  amount below zero, a layer over 100 percent, a missing target, an own period
+  amount below zero, a cover-the-bills limit both fixed and in percent, over 100
+  percent, below the bucket's minimum or in percent beside one, a layer over 100 percent, a missing target, an own period
   on a bucket that is not fixed, leftovers moved to nowhere or to an account that
   does not keep its own.
 Params: out_index  out, may be NULL; the bucket at fault
@@ -1286,12 +1291,20 @@ typedef enum FaustusShareFlag {
   FAUSTUS_SHARE_DATE_UNMET = 1 /* the target's date can no longer be met */
 } FaustusShareFlag;
 
-/* Summary: what one bucket asked and got. */
+/*
+Summary: what one bucket asked and got.
+Fields:
+  limit   what a FBK_BILLS bucket's limit comes to this period, else
+    FAUSTUS_UNCAPPED
+  needed  FBK_BILLS: what the bills ask before the limit, else 0
+*/
 typedef struct FaustusBucketShare {
   NexusUUID     bucket;
   NexusUUID     virtual_account; /* the bucket's */
   FaustusAmount asked;
   FaustusAmount given;
+  FaustusAmount limit;
+  FaustusAmount needed;
   uint32        flags;
 } FaustusBucketShare;
 
@@ -1325,6 +1338,10 @@ Description:
   that. A dated target asks for what is missing divided by the budget periods
   from this one through the one holding the date, rounded up, and is flagged
   FAUSTUS_SHARE_DATE_UNMET when the last of them gets less.
+    Cover the bills with a limit never asks or gets more than it, its minimum
+  included; the rest passes down. A limit in percent rounds down and is of what
+  a percentage of its layer would be of. It reserves nothing, does not count
+  towards the layer's 100 percent and goes with no minimum.
     A fixed bucket with its own period asks once for every own period starting
   in the budget period when that is the shorter one, and else its share by
   length, rounded up.

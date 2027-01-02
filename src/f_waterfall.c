@@ -73,6 +73,17 @@ static boolean f_waterfall_percentage_is_over(const FaustusRules *rules, uint32 
   return points > FAUSTUS_WHOLE_POINTS;
 }
 
+/* Whether a cover-the-bills bucket's limit is none of: absent, an amount at least its minimum, or a share without one. */
+static boolean f_waterfall_limit_is_wrong(const FaustusBucket *bucket) {
+  boolean is_twice       = bucket->amount > 0 && bucket->points > 0u;
+  boolean is_over        = bucket->points > FAUSTUS_WHOLE_POINTS;
+  boolean is_under_least = bucket->amount > 0 && bucket->minimum > bucket->amount;
+  /* A minimum is reserved before the layer's money is known, so no share can hold it. */
+  boolean is_share_with_least = bucket->points > 0u && bucket->minimum > 0;
+
+  return is_twice || is_over || is_under_least || is_share_with_least;
+}
+
 /* What of the rules fits without the chart, and the bucket at fault. */
 static FaustusFault f_waterfall_rules_fit(const FaustusRules *rules, uint32 *out_index) {
   uint32 index;
@@ -83,7 +94,7 @@ static FaustusFault f_waterfall_rules_fit(const FaustusRules *rules, uint32 *out
 
     if (f_waterfall_layer_find(rules, bucket->layer) == NULL) {
       fault = FF_RULE_REFERENCE;
-    } else if (bucket->amount < 0 || bucket->minimum < 0) {
+    } else if (bucket->amount < 0 || bucket->minimum < 0 || (bucket->kind == FBK_BILLS && f_waterfall_limit_is_wrong(bucket))) {
       fault = FF_RULE_AMOUNT;
     } else if (bucket->kind == FBK_PERCENT && f_waterfall_percentage_is_over(rules, index)) {
       fault = FF_PERCENTAGE_OVER;
@@ -189,27 +200,40 @@ static FaustusAmount f_waterfall_own_amount(const FaustusRules *rules, FaustusPe
   return f_waterfall_clamp(quotient);
 }
 
-/* What a bucket asks, its minimum aside: `entering` is what its layer has. */
-static FaustusAmount f_waterfall_ask(const FaustusRules *rules, FaustusPeriod period, const FaustusBucket *bucket, FaustusAmount entering,
-                                     FaustusAmount income) {
+/* The bucket's points of what entered its layer or of the income: at most the whole of a 64-bit base, rounded down. */
+static FaustusAmount f_waterfall_share_of(const FaustusBucket *bucket, FaustusAmount entering, FaustusAmount income) {
   FaustusAmount base     = bucket->of_income ? income : entering;
   NexusInt128   scaled   = nexus_int128_from_int64(0);
   NexusInt128   quotient = nexus_int128_from_int64(0);
-  int64         asked    = 0;
+  int64         share    = 0;
   boolean       is_exact;
 
+  is_exact = nexus_int128_multiply(nexus_int128_from_int64(base), nexus_int128_from_uint64(bucket->points), &scaled) &&
+             nexus_int128_divide(scaled, nexus_int128_from_uint64(FAUSTUS_WHOLE_POINTS), &quotient) && nexus_int128_to_int64(quotient, &share);
+  NEXUS_PROGRAM_INVARIANT(is_exact, "faustus: a percentage left 64 bits");
+
+  return share;
+}
+
+/* What the limit of a cover-the-bills bucket comes to; FAUSTUS_UNCAPPED without one and for the other kinds. */
+static FaustusAmount f_waterfall_limit(const FaustusBucket *bucket, FaustusAmount entering, FaustusAmount income) {
+  if (bucket->kind != FBK_BILLS || (bucket->amount == 0 && bucket->points == 0u)) {
+    return FAUSTUS_UNCAPPED;
+  }
+
+  return bucket->points > 0u ? f_waterfall_share_of(bucket, entering, income) : bucket->amount;
+}
+
+/* What a bucket asks, its minimum aside: `entering` is what its layer has. */
+static FaustusAmount f_waterfall_ask(const FaustusRules *rules, FaustusPeriod period, const FaustusBucket *bucket, FaustusAmount entering,
+                                     FaustusAmount income) {
   switch (bucket->kind) {
   case FBK_FIXED:
     return f_waterfall_own_amount(rules, period, bucket, bucket->amount);
   case FBK_REMAINDER:
     return 0;
   case FBK_PERCENT:
-    /* At most the whole of a 64-bit base, rounded down. */
-    is_exact = nexus_int128_multiply(nexus_int128_from_int64(base), nexus_int128_from_uint64(bucket->points), &scaled) &&
-               nexus_int128_divide(scaled, nexus_int128_from_uint64(FAUSTUS_WHOLE_POINTS), &quotient) && nexus_int128_to_int64(quotient, &asked);
-    NEXUS_PROGRAM_INVARIANT(is_exact, "faustus: a percentage left 64 bits");
-
-    return asked;
+    return f_waterfall_share_of(bucket, entering, income);
   case FBK_FILL:
   case FBK_BY_DATE:
   case FBK_BILLS:
@@ -318,6 +342,11 @@ static void f_waterfall_layer_divide(const FaustusRules *rules, FaustusPeriod pe
     entering += out_shares[slots[at].index].given;
   }
 
+  /* A percentage limit is known only once the layer's money is. */
+  for (at = 0u; at < count; at++) {
+    out_shares[slots[at].index].limit = f_waterfall_limit(&rules->buckets[slots[at].index], entering, income);
+  }
+
   for (at = 0u; at < count; at += size) {
     size = f_waterfall_group_get(slots, count, at, TRUE);
 
@@ -333,6 +362,13 @@ static void f_waterfall_layer_divide(const FaustusRules *rules, FaustusPeriod pe
         asked   = asked > minimum ? asked : minimum;
       } else {
         asked = f_waterfall_left_of_need(out_shares, slots, member, need, rules->bucket_count);
+
+        if (bucket->kind == FBK_BILLS) {
+          FaustusAmount limit = out_shares[slots[member].index].limit;
+
+          out_shares[slots[member].index].needed = asked > given ? asked : given;
+          asked                                  = limit != FAUSTUS_UNCAPPED && asked > limit ? limit : asked;
+        }
       }
 
       asked                                 = asked > given ? asked : given;
@@ -755,6 +791,8 @@ FaustusFault faustus_waterfall_divide(const FaustusRules *rules, const FaustusPe
     out_shares[index].virtual_account = bucket->virtual_account;
     out_shares[index].asked           = 0;
     out_shares[index].given           = 0;
+    out_shares[index].limit           = FAUSTUS_UNCAPPED;
+    out_shares[index].needed          = 0;
     out_shares[index].flags           = 0u;
   }
 
