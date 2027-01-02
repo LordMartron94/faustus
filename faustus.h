@@ -1286,6 +1286,9 @@ Returns: the figures; the accumulator's, until the next add.
 */
 extern const FaustusPeriodFigures *faustus_figures_get(const FaustusFigures *figures);
 
+/* No limit on a share: what FaustusBucketShare.limit holds for a bucket without one. */
+#define FAUSTUS_UNCAPPED (-1)
+
 /* Summary: what is so of a bucket's share. */
 typedef enum FaustusShareFlag {
   FAUSTUS_SHARE_DATE_UNMET = 1 /* the target's date can no longer be met */

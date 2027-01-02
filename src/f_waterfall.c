@@ -10,7 +10,6 @@ layers above left. Nothing here depends on the order the rules are listed in.
 #include "./f_internal.h"
 
 #define FAUSTUS_WHOLE_POINTS 10000u /* 100 percent in hundredths of one */
-#define FAUSTUS_UNCAPPED     (-1)   /* the need of a bucket that asks whatever its account holds */
 
 /* A bucket where the waterfall reaches it. */
 typedef struct FaustusSlot {
@@ -653,7 +652,7 @@ static FaustusAmount f_waterfall_bills_need(NexusDataArena *arena, const Faustus
 
 /*
 What a bucket that fills to a need has to see given to its account this period;
-FAUSTUS_UNCAPPED for the other kinds. `short_of` is what its date lacks in all.
+FAUSTUS_UNCAPPED for the other kinds, which ask whatever their account holds. `short_of` is what its date lacks in all.
 */
 static FaustusFault f_waterfall_need(NexusDataArena *arena, const FaustusRules *rules, const FaustusPeriodFigures *figures,
                                      const FaustusBucket *bucket, const FaustusMove *pending, uint32 pending_count, FaustusAmount *out_need,
